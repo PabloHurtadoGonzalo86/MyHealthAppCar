@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="resumen_ring_unit">/ 100 SALUD</string>
+    <string name="resumen_start_scan">Iniciar auto-escaneo</string>
+    <string name="resumen_section_systems">Sistemas del vehículo</string>
+    <string name="resumen_section_vehicle">Datos del vehículo</string>
+
+    <string name="resumen_level_ok">OK</string>
+    <string name="resumen_level_warning">Atención</string>
+    <string name="resumen_level_failure">Fallo</string>
+    <string name="resumen_level_no_data">Sin datos</string>
+
+    <string name="resumen_vehicle_vin">VIN</string>
+    <string name="resumen_vehicle_odometer">Kilometraje</string>
+    <string name="resumen_value_unknown">—</string>
+</resources>

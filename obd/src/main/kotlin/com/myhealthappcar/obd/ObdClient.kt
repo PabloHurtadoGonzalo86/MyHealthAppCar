@@ -1,0 +1,451 @@
+package com.myhealthappcar.obd
+
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+/**
+ * Honest OBD-II / ELM327 client over an [ObdTransport]. READ-ONLY by construction: every vehicle request goes through
+ * [ReadOnlyGuard], which only lets through `01 xx`, `09 xx`, `03`, `07`, `0A`, `19 02 FF` and `3E 00`.
+ *
+ * Primary sources (all read, see the KDoc of each helper for details):
+ *  - ELM327 datasheet, https://www.elmelectronics.com/wp-content/uploads/2017/01/ELM327DS.pdf (revision DSK, 95 pages)
+ *  - SAE J1979 as summarised in https://en.wikipedia.org/wiki/OBD-II_PIDs
+ *  - ISO 15765-4:2005, https://law.resource.org/pub/us/cfr/ibr/inc/iso/iso.15765-4.2005.pdf (CAN identifiers)
+ *  - ISO 15765-2 as summarised in https://en.wikipedia.org/wiki/ISO_15765-2
+ *  - ISO 14229 (UDS) as summarised in https://en.wikipedia.org/wiki/Unified_Diagnostic_Services and
+ *    https://uds.readthedocs.io/en/stable/pages/knowledge_base/service.html (secondary)
+ *
+ * Only ISO 15765-4 CAN (ELM protocols 6 to 9) is supported. All public operations are serialised with a mutex, so a
+ * live-data poll and a DTC read can be issued from different coroutines. A long operation ([scanEcus]) holds the mutex
+ * until it finishes; cancel its coroutine to stop it. Never call the client from the callback passed to [scanEcus].
+ */
+public class ObdClient(private val transport: ObdTransport) {
+
+    private val lock = Mutex()
+    private var parser = ElmResponseParser(headersOn = true, idBits = null)
+    private var idBits: Int? = null
+    private var desynchronized = false
+    private var consecutiveProbeTimeouts = 0
+
+    // ------------------------------------------------------------------------------------------ connection
+
+    /**
+     * Opens the transport and brings the adapter to a known state: `ATZ`, `ATE0` (echo off), `ATL0` (no linefeeds),
+     * `ATS1` (spaces on, which makes CAN id widths unambiguous), `ATH1` (headers on), `ATCAF1`, `ATSP0` (automatic
+     * protocol search) and finally `0100`, which triggers the search (datasheet p. 32 and 37: the adapter prints
+     * `SEARCHING...` and then the answer, or `UNABLE TO CONNECT`). Afterwards `ATDPN` / `ATDP` tell which protocol was found.
+     *
+     * @throws ObdProtocolException when the adapter is not an ELM327, rejects an essential command, cannot find a protocol
+     *   (`UNABLE TO CONNECT`), or the vehicle is not on ISO 15765-4 CAN.
+     * @throws ObdTimeoutException when the adapter stops answering.
+     */
+    public suspend fun connect(): AdapterInfo = lock.withLock {
+        transport.open()
+        desynchronized = false
+        idBits = null
+        parser = ElmResponseParser(headersOn = true, idBits = null)
+
+        val version = resetAdapter()
+        atOk("ATE0")
+        atOk("ATL0", essential = false)
+        atOk("ATS1", essential = false)
+        atOk("ATH1")
+        atOk("ATCAF1", essential = false)
+        atOk("ATSP0")
+
+        val search = request(listOf(0x01, 0x00), SEARCH_TIMEOUT_MS)
+        search.failIfUnusable("Búsqueda de protocolo")
+        if (search.messages.none { it.data.size >= 2 && it.data[0] == 0x41 && it.data[1] == 0x00 }) {
+            throw ObdProtocolException("El vehículo no respondió a la petición 0100 (¿contacto en ON?)")
+        }
+
+        val number = at("ATDPN").firstNotNullOfOrNull { ElmProtocols.parseDpn(it) }
+        val description = at("ATDP")
+            .firstOrNull { ElmResponseParser.errorOf(it.uppercase()) == null }
+            ?.let { ElmProtocols.parseDp(it) }
+            ?.takeIf { it.isNotEmpty() }
+        if (number != null && !ElmProtocols.isIso15765(number)) {
+            throw ObdProtocolException(
+                "Protocolo ${ElmProtocols.nameOf(number) ?: number.toString()} no soportado: solo ISO 15765-4 CAN (protocolos 6 a 9)",
+            )
+        }
+        idBits = number?.let { ElmProtocols.idBits(it) }
+        parser = ElmResponseParser(headersOn = true, idBits = idBits)
+        AdapterInfo(
+            elmVersion = version,
+            protocolName = description ?: number?.let { ElmProtocols.nameOf(it) } ?: "protocolo desconocido",
+            protocolNumber = number?.toString(),
+        )
+    }
+
+    /** Closes the transport. */
+    public suspend fun close() {
+        lock.withLock {
+            try {
+                transport.close()
+            } finally {
+                idBits = null
+                desynchronized = false
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------ mode 01
+
+    /**
+     * PIDs the vehicle says it supports, from the chained bitmaps of mode 01 PIDs 00, 20, 40, 60, 80, A0, C0 (the last bit
+     * of each bitmap says whether the next bitmap PID exists). The result is the union over all ECUs that answered and
+     * includes the bitmap PIDs themselves (e.g. 0x20) when they are flagged.
+     */
+    public suspend fun supportedPids(): Set<Int> = lock.withLock {
+        val supported = LinkedHashSet<Int>()
+        var base = 0
+        while (base <= LAST_BITMAP_PID) {
+            val reply = request(listOf(0x01, base))
+            if (base == 0) reply.failIfUnusable("PIDs soportados")
+            val bitmaps = reply.messages.filter { it.data.size >= 6 && it.data[0] == 0x41 && it.data[1] == base }
+            if (bitmaps.isEmpty()) break
+            var chained = false
+            for (bitmap in bitmaps) {
+                val bits = PidTable.decodeSupportedBitmap(base, bitmap.data.subList(2, 6))
+                supported += bits
+                if (base + 0x20 in bits) chained = true
+            }
+            if (!chained) break
+            base += 0x20
+        }
+        supported.toSortedSet()
+    }
+
+    /**
+     * Reads one live value. Returns null when the vehicle does not answer (NO DATA), answers negatively, or when [pid] is
+     * not one of the PIDs whose SAE J1979 formula was verified (see [PidTable]); in the last case nothing is sent.
+     */
+    public suspend fun readPid(pid: Int): PidReading? = lock.withLock {
+        require(pid in 0..0xFF) { "PID fuera de rango: $pid" }
+        val definition = PidTable.definition(pid) ?: return@withLock null
+        val reply = request(listOf(0x01, pid))
+        reply.failIfUnusable("PID ${pid.toHex2()}")
+        val answer = reply.messages.firstOrNull {
+            it.data.size >= 2 + definition.dataBytes && it.data[0] == 0x41 && it.data[1] == pid
+        } ?: return@withLock null
+        PidTable.decode(pid, answer.data.subList(2, answer.data.size))
+    }
+
+    /** Mode 01 PID 01: malfunction indicator lamp, DTC count and readiness monitors (bytes A to D). */
+    public suspend fun readiness(): ReadinessStatus = lock.withLock {
+        val reply = request(listOf(0x01, 0x01))
+        reply.failIfUnusable("Estado de monitores (PID 01)")
+        val answer = reply.messages.firstOrNull { it.data.size >= 6 && it.data[0] == 0x41 && it.data[1] == 0x01 }
+            ?: throw ObdProtocolException("El vehículo no respondió al PID 01")
+        ReadinessDecoder.decode(answer.data[2], answer.data[3], answer.data[4], answer.data[5])
+    }
+
+    // ------------------------------------------------------------------------------------------ DTCs (modes 03, 07, 0A)
+
+    /** Like [readDtcReport] but an unanswered request is an empty list. */
+    public suspend fun readDtcs(kind: DtcKind): List<Dtc> = readDtcReport(kind)?.dtcs.orEmpty()
+
+    /**
+     * Reads the DTC list of one kind (service 03 stored, 07 pending, 0A permanent), merging the answers of all ECUs
+     * (duplicate codes are reported once) and reassembling multi-frame replies. On CAN every reply is
+     * `<SID> <count> <DTC pairs...>` (datasheet p. 35). Returns null when no ECU answered at all, which is different from
+     * "answered, no codes".
+     */
+    public suspend fun readDtcReport(kind: DtcKind): DtcReport? = lock.withLock {
+        val (mode, responseSid) = when (kind) {
+            DtcKind.STORED -> 0x03 to 0x43
+            DtcKind.PENDING -> 0x07 to 0x47
+            DtcKind.PERMANENT -> 0x0A to 0x4A
+        }
+        val reply = request(listOf(mode))
+        reply.failIfUnusable("Lectura de DTC (servicio ${mode.toHex2()})")
+        val answers = reply.messages.filter { it.data.size >= 2 && it.data[0] == responseSid }
+        if (answers.isEmpty()) return@withLock null
+        val merged = LinkedHashMap<String, Dtc>()
+        val ecuIds = ArrayList<Int>()
+        for (answer in answers) {
+            val id = answer.canId
+            if (id != null && id !in ecuIds) ecuIds.add(id)
+            for (dtc in DtcDecoder.decodeObdPayload(answer.data, hasCountByte = true)) merged.putIfAbsent(dtc.code, dtc)
+        }
+        DtcReport(merged.values.toList(), ecuIds)
+    }
+
+    // ------------------------------------------------------------------------------------------ mode 09
+
+    /**
+     * Mode 09 PID 02: the 17-character VIN (ISO-TP multi-frame). Returns null when the vehicle does not answer or what it
+     * answers is not 17 letters/digits.
+     */
+    public suspend fun readVin(): String? = lock.withLock {
+        val reply = request(listOf(0x09, 0x02))
+        reply.failIfUnusable("VIN")
+        for (message in reply.messages) {
+            if (message.data.size < 3 || message.data[0] != 0x49 || message.data[1] != 0x02) continue
+            // 49 02 <number of data items = 01> <17 ASCII bytes>; unused bytes are 00 (Wikipedia, "Service 09").
+            var payload = message.data.drop(2).filter { it != 0 }
+            if (payload.size == 18 && payload[0] == 1) payload = payload.drop(1)
+            val vin = payload.map { it.toChar() }.joinToString("")
+            if (vin.length == 17 && vin.all { it in '0'..'9' || it in 'A'..'Z' }) return@withLock vin
+        }
+        null
+    }
+
+    // ------------------------------------------------------------------------------------------ UDS and ECU discovery
+
+    /**
+     * UDS ReadDTCInformation, sub-function 0x02 reportDTCByStatusMask with mask 0xFF, sent to the physical address [ecu]
+     * (`ATSH` request id, `ATCRA` response id). Parses the positive reply `59 02 <availabilityMask>` followed by records of
+     * 3 DTC bytes and 1 status byte, or a negative reply `7F 19 <NRC>`. A `7F 19 78` (responsePending) is not a result:
+     * if the same block also holds the final answer that one is used, otherwise the (read-only) request is sent again, at
+     * most twice, and then reported as `Negative(0x19, 0x78, ...)`.
+     *
+     * The adapter header and receive filter are restored to the functional defaults (`ATSH 7DF`, `ATCRA`) afterwards.
+     *
+     * UNVERIFIED: whether the adapter's automatic flow control (needed for multi-frame replies) answers on the right CAN
+     * id for ECUs outside the ISO 15765-4 pairs 7E0..7E7 / 7E8..7EF; the datasheet does not say. Single-frame replies work
+     * regardless.
+     *
+     * @throws ObdProtocolException when not connected to an 11-bit CAN protocol or the reply is malformed.
+     */
+    public suspend fun readUdsDtcs(ecu: EcuAddress): UdsDtcResult = lock.withLock {
+        requireElevenBitCan()
+        require(ecu.requestId in 0..0x7FF && ecu.responseId in 0..0x7FF) { "Los identificadores CAN de 11 bits van de 0 a 0x7FF" }
+        try {
+            atOk("ATSH${ecu.requestId.toHex3()}")
+            atOk("ATCRA${ecu.responseId.toHex3()}")
+            readUdsDtcsSelected(ecu)
+        } finally {
+            withContext(NonCancellable) { restoreFunctionalDefaults(restoreTimeout = false) }
+        }
+    }
+
+    /**
+     * ECU discovery, read-only: for each request id of [candidateRequestIds] the header is set (`ATSH`), the receive
+     * filter is set (`ATCRA`), a UDS TesterPresent (`3E 00`) and an OBD `01 00` are sent, and the ids that answer are
+     * reported. Nothing else is ever sent (see [ReadOnlyGuard]); per-probe timeout is `ATST 19` (100 ms).
+     *
+     * Addressing: ISO 15765-4:2005 Table 3 defines 7DF as the FUNCTIONAL request id (it is skipped here, because it is a
+     * broadcast and not an ECU) and 7E0..7E7 as physical request ids whose answers use id + 8 (7E8..7EF); for those ids the
+     * receive filter is that exact response id. For every other id NO source says which id the ECU answers with, so the
+     * filter is the wildcard `ATCRA <first digit>XX` (datasheet p. 16, 'X' = any digit) and the response id is whatever the
+     * ECU is observed to use. Answers are only accepted when their content is a proper reply (`41 00 ...`, `7E ...` or
+     * `7F 3E nn`), so unrelated traffic is ignored. "respondedToUds" is true for `7E 00` and for `7F 3E nn` with nn other
+     * than 0x11 (serviceNotSupported).
+     *
+     * The adapter is restored afterwards (`ATSH 7DF`, `ATCRA`, `ATST 00` = default timeout, datasheet p. 27).
+     *
+     * NOTE: the default [candidateRequestIds] ends at 0x7DF and therefore does NOT include the legislated physical ids
+     * 0x7E0..0x7E7; pass [WIDE_SCAN_RANGE] to cover them.
+     *
+     * @param onProgress called after each candidate with (candidates done, candidates total); do not call this client from it.
+     * @throws ObdTimeoutException after three consecutive probes without any adapter answer.
+     */
+    public suspend fun scanEcus(
+        candidateRequestIds: IntProgression = 0x700..0x7DF,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    ): List<EcuInfo> = lock.withLock {
+        requireElevenBitCan()
+        val candidates = candidateRequestIds.toList()
+        val found = ArrayList<EcuInfo>()
+        consecutiveProbeTimeouts = 0
+        try {
+            atOk("ATST$SCAN_TIMEOUT_ST")
+            for ((index, id) in candidates.withIndex()) {
+                if (id in 0..0x7FF && id != FUNCTIONAL_REQUEST_ID) probeEcu(id)?.let { found.add(it) }
+                onProgress(index + 1, candidates.size)
+            }
+        } finally {
+            withContext(NonCancellable) { restoreFunctionalDefaults(restoreTimeout = true) }
+        }
+        found.sortedBy { it.address.requestId }
+    }
+
+    private suspend fun probeEcu(requestId: Int): EcuInfo? {
+        val filter = UdsDefinitions.expectedResponseId(requestId)?.toHex3() ?: "${requestId.toHex3()[0]}XX"
+        if (!atOk("ATSH${requestId.toHex3()}", essential = false)) return null
+        if (!atOk("ATCRA$filter", essential = false)) return null
+
+        val udsAnswer = probe(UdsDefinitions.REQUEST_TESTER_PRESENT)?.messages?.firstOrNull { isTesterPresentAnswer(it) }
+        val obdAnswer = probe(listOf(0x01, 0x00))?.messages?.firstOrNull {
+            it.data.size >= 2 && it.data[0] == 0x41 && it.data[1] == 0x00
+        }
+        val responseId = udsAnswer?.canId ?: obdAnswer?.canId ?: return null
+        return EcuInfo(
+            address = EcuAddress(requestId, responseId),
+            respondedToObd = obdAnswer != null,
+            respondedToUds = udsAnswer != null,
+            knownName = UdsDefinitions.knownEcuName(requestId),
+        )
+    }
+
+    private fun isTesterPresentAnswer(message: CanMessage): Boolean {
+        val data = message.data
+        if (message.canId == null || data.isEmpty()) return false
+        val positive = data[0] == UdsDefinitions.SID_TESTER_PRESENT + UdsDefinitions.POSITIVE_OFFSET
+        val negative = data.size >= 3 && data[0] == UdsDefinitions.NEGATIVE_RESPONSE &&
+            data[1] == UdsDefinitions.SID_TESTER_PRESENT && data[2] != NRC_SERVICE_NOT_SUPPORTED
+        return positive || negative
+    }
+
+    /** One scan probe. Adapter-level failures count as "no answer"; three timeouts in a row abort the scan. */
+    private suspend fun probe(bytes: List<Int>): ParsedReply? {
+        try {
+            val reply = request(bytes, SCAN_PROBE_TIMEOUT_MS)
+            consecutiveProbeTimeouts = 0
+            return reply
+        } catch (timeout: ObdTimeoutException) {
+            consecutiveProbeTimeouts++
+            if (consecutiveProbeTimeouts >= MAX_CONSECUTIVE_PROBE_TIMEOUTS) throw timeout
+            return null
+        }
+    }
+
+    private suspend fun readUdsDtcsSelected(ecu: EcuAddress): UdsDtcResult {
+        var resends = 0
+        while (true) {
+            val reply = request(UdsDefinitions.REQUEST_DTC_BY_STATUS_MASK_FF, UDS_TIMEOUT_MS)
+            reply.failIfUnusable("UDS 0x19")
+            val mine = reply.messages.filter { it.canId == null || it.canId == ecu.responseId }
+            val sid = UdsDefinitions.SID_READ_DTC_INFORMATION
+            val positive = mine.firstOrNull {
+                it.data.size >= 3 && it.data[0] == sid + UdsDefinitions.POSITIVE_OFFSET &&
+                    it.data[1] == UdsDefinitions.SUB_REPORT_DTC_BY_STATUS_MASK
+            }
+            if (positive != null) return parseUdsPositive(positive.data)
+            val negatives = mine.filter { it.data.size >= 3 && it.data[0] == UdsDefinitions.NEGATIVE_RESPONSE && it.data[1] == sid }
+            val conclusive = negatives.firstOrNull { it.data[2] != UdsDefinitions.NRC_RESPONSE_PENDING }
+            if (conclusive != null) return UdsDtcResult.Negative(sid, conclusive.data[2], UdsDefinitions.nrcName(conclusive.data[2]))
+            if (negatives.isEmpty()) return UdsDtcResult.NoResponse
+            if (resends >= MAX_PENDING_RESENDS) {
+                val pending = UdsDefinitions.NRC_RESPONSE_PENDING
+                return UdsDtcResult.Negative(sid, pending, UdsDefinitions.nrcName(pending))
+            }
+            resends++
+            delay(PENDING_RESEND_DELAY_MS)
+        }
+    }
+
+    private fun parseUdsPositive(data: List<Int>): UdsDtcResult.Ok {
+        val records = data.drop(3)
+        if (records.size % 4 != 0) {
+            throw ObdProtocolException("Respuesta UDS 0x59 truncada: ${records.size} bytes de registros no es múltiplo de 4")
+        }
+        val dtcs = records.chunked(4).mapNotNull { DtcDecoder.decodeUds(it[0], it[1], it[2], it[3]) }
+        return UdsDtcResult.Ok(dtcs, availabilityMask = data[2])
+    }
+
+    // ------------------------------------------------------------------------------------------ plumbing
+
+    private fun requireElevenBitCan() {
+        if (idBits != 11) {
+            throw ObdProtocolException("Esta operación necesita estar conectado a ISO 15765-4 CAN de 11 bits (protocolo 6 u 8)")
+        }
+    }
+
+    /** `ATSH 7DF` (functional request id, ISO 15765-4 Table 3), `ATCRA` (default receive filter) and optionally `ATST 00`. */
+    private suspend fun restoreFunctionalDefaults(restoreTimeout: Boolean) {
+        try {
+            atOk("ATSH${FUNCTIONAL_REQUEST_ID.toHex3()}", essential = false)
+            atOk("ATCRA", essential = false)
+            if (restoreTimeout) atOk("ATST00", essential = false)
+        } catch (ignored: ObdTimeoutException) {
+            // Best effort: the adapter is not answering; the next command will surface the problem.
+        } catch (ignored: ObdProtocolException) {
+            // Best effort.
+        }
+    }
+
+    /** `ATZ`, then `ATI` if needed; returns the adapter's identification text. */
+    private suspend fun resetAdapter(): String {
+        var lines = at("ATZ", RESET_TIMEOUT_MS)
+        var version = identification(lines)
+        if (version == null) {
+            lines = at("ATI")
+            version = identification(lines)
+        }
+        return version ?: throw ObdProtocolException("El dispositivo no respondió como un adaptador ELM327 (ATZ/ATI sin texto)")
+    }
+
+    private fun identification(lines: List<String>): String? =
+        lines.firstOrNull { it.contains("ELM", ignoreCase = true) }
+            ?: lines.firstOrNull { ElmResponseParser.errorOf(it.uppercase()) == null && !it.equals("OK", ignoreCase = true) }
+
+    private suspend fun at(command: String, timeoutMs: Long = AT_TIMEOUT_MS): List<String> =
+        ElmResponseParser.cleanLines(roundTrip(command, timeoutMs), command)
+
+    /** Sends an AT command; true when the adapter said `OK`. Throws when [essential] and it did not. */
+    private suspend fun atOk(command: String, essential: Boolean = true): Boolean {
+        val lines = at(command)
+        if (lines.any { it.equals("OK", ignoreCase = true) }) return true
+        if (essential) {
+            val error = lines.firstNotNullOfOrNull { ElmResponseParser.errorOf(it.uppercase()) }
+            val detail = error?.userMessage ?: lines.joinToString(" / ").ifEmpty { "sin respuesta" }
+            throw ObdProtocolException("El adaptador rechazó $command: $detail")
+        }
+        return false
+    }
+
+    /** One vehicle request: allow-list check, send, read, parse. */
+    private suspend fun request(bytes: List<Int>, timeoutMs: Long = REQUEST_TIMEOUT_MS): ParsedReply {
+        ReadOnlyGuard.enforce(bytes)
+        val command = bytes.joinToString("") { it.toHex2() }
+        return parser.parse(roundTrip(command, timeoutMs), command)
+    }
+
+    private suspend fun roundTrip(command: String, timeoutMs: Long): String {
+        if (desynchronized) drainStaleOutput()
+        var completed = false
+        try {
+            transport.send(command)
+            val raw = transport.readResponse(timeoutMs)
+            completed = true
+            return raw
+        } finally {
+            if (!completed) desynchronized = true
+        }
+    }
+
+    /** After a timeout or cancellation a late answer to the previous command may still arrive; swallow it. */
+    private suspend fun drainStaleOutput() {
+        desynchronized = false
+        try {
+            transport.readResponse(DRAIN_TIMEOUT_MS)
+        } catch (ignored: ObdTimeoutException) {
+            // Nothing stale was pending.
+        }
+    }
+
+    private fun ParsedReply.failIfUnusable(what: String) {
+        if (messages.isNotEmpty()) return
+        val error = errors.firstOrNull { it != ElmError.NO_DATA }
+        if (error != null) throw ObdProtocolException("$what: ${error.userMessage}")
+        if (incompleteMessages > 0) throw ObdProtocolException("$what: respuesta incompleta o malformada")
+    }
+
+    public companion object {
+        /** Candidate request ids 0x700..0x7EF: also covers the ISO 15765-4 physical ids 0x7E0..0x7E7. */
+        public val WIDE_SCAN_RANGE: IntProgression = 0x700..0x7EF
+
+        private const val FUNCTIONAL_REQUEST_ID = 0x7DF
+        private const val LAST_BITMAP_PID = 0xC0
+        private const val NRC_SERVICE_NOT_SUPPORTED = 0x11
+
+        /** `AT ST hh` is in units of 4 ms with the default `AT CTM1` (datasheet p. 16 and 27): 0x19 = 25 x 4 ms = 100 ms. */
+        private const val SCAN_TIMEOUT_ST = "19"
+        private const val AT_TIMEOUT_MS = 3_000L
+        private const val RESET_TIMEOUT_MS = 6_000L
+        private const val REQUEST_TIMEOUT_MS = 5_000L
+        private const val UDS_TIMEOUT_MS = 8_000L
+        private const val SEARCH_TIMEOUT_MS = 30_000L
+        private const val SCAN_PROBE_TIMEOUT_MS = 1_500L
+        private const val DRAIN_TIMEOUT_MS = 500L
+        private const val MAX_CONSECUTIVE_PROBE_TIMEOUTS = 3
+        private const val MAX_PENDING_RESENDS = 2
+        private const val PENDING_RESEND_DELAY_MS = 250L
+    }
+}

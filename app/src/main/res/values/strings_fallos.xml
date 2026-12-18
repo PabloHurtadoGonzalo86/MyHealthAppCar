@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Pantalla Fallos: copia exacta de los textos de design_v2.html -->
+    <string name="fallos_tab_stored">Almacenados</string>
+    <string name="fallos_tab_pending">Pendientes</string>
+    <string name="fallos_tab_permanent">Permanentes</string>
+    <string name="fallos_tablist_description">Tipo de códigos</string>
+
+    <string name="fallos_chip_generic">Genérico</string>
+    <string name="fallos_chip_manufacturer">Del fabricante</string>
+
+    <string name="fallos_empty_title">0 fallos</string>
+    <string name="fallos_empty_permanent">No hay códigos permanentes registrados en la centralita.</string>
+
+    <string name="fallos_retry">Leer de nuevo</string>
+    <string name="fallos_readonly_note">Modo solo lectura · no modifica la centralita</string>
+
+    <!-- No existen en el HTML: variantes del vacío para las otras listas, descripción ausente y carga -->
+    <string name="fallos_empty_stored">No hay códigos almacenados registrados en la centralita.</string>
+    <string name="fallos_empty_pending">No hay códigos pendientes registrados en la centralita.</string>
+    <string name="fallos_no_description">Sin descripción verificada</string>
+    <string name="fallos_loading_description">Leyendo códigos de la centralita</string>
+</resources>

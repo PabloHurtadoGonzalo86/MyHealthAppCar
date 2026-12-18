@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Barra superior -->
+    <string name="foundation_brand_name">MyHealthAppCar</string>
+    <string name="foundation_connection_chip_description">Estado de conexión OBD Bluetooth</string>
+    <string name="foundation_settings_description">Ajustes</string>
+
+    <!-- Barra de pestañas -->
+    <string name="foundation_nav_description">Navegación principal</string>
+    <string name="foundation_tab_resumen">Resumen</string>
+    <string name="foundation_tab_escaneo">Escaneo</string>
+    <string name="foundation_tab_en_vivo">En vivo</string>
+    <string name="foundation_tab_fallos">Fallos</string>
+</resources>

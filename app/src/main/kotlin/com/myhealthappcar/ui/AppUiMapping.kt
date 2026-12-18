@@ -1,0 +1,84 @@
+package com.myhealthappcar.ui
+
+import com.myhealthappcar.data.bluetooth.AdapterCandidate
+import com.myhealthappcar.data.bluetooth.AdapterKind
+import com.myhealthappcar.diag.UiMapper
+import com.myhealthappcar.ui.model.AdapterRow
+import com.myhealthappcar.ui.model.AdapterTransport
+import com.myhealthappcar.ui.model.ConexionUiState
+import com.myhealthappcar.ui.model.ConnectionDetail
+import com.myhealthappcar.ui.model.ConnectionStatus
+import com.myhealthappcar.ui.model.EscaneoUiState
+import com.myhealthappcar.ui.model.FallosUiState
+import com.myhealthappcar.ui.model.ResumenUiState
+import com.myhealthappcar.ui.model.TopBarState
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+/*
+ * Conversion de [AppCore] (estado en bruto del ViewModel) a los estados hoisted de cada pantalla.
+ * Sin Android: se puede probar con tests unitarios.
+ */
+
+private const val NO_VALUE = "—"
+private const val ADDRESS_HEAD = 8
+private const val ADDRESS_TAIL = 5
+
+fun AppCore.topBarState(): TopBarState = UiMapper.topBar(connection, demoMode)
+
+fun AppCore.resumenState(nowMillis: Long): ResumenUiState =
+    UiMapper.resumen(snapshot, lastScanAtMillis, scanning, nowMillis)
+
+fun AppCore.escaneoState(): EscaneoUiState = UiMapper.escaneo(scanEntries, scanning, scanProgress)
+
+fun AppCore.fallosState(): FallosUiState = UiMapper.fallos(snapshot, dtcKind, loadingSnapshot)
+
+fun AppCore.conexionState(zone: ZoneId = ZoneId.systemDefault()): ConexionUiState {
+    val statusText = when (connection) {
+        ConnectionStatus.CONECTADO -> "Conectado"
+        ConnectionStatus.CONECTANDO -> "Conectando…"
+        ConnectionStatus.DESCONECTADO -> "Desconectado"
+    }
+    val details = buildList {
+        add(ConnectionDetail("Estado", statusText, isStatus = true))
+        add(ConnectionDetail("Protocolo detectado", adapterInfo?.protocolName ?: NO_VALUE))
+        add(ConnectionDetail("Versión del adaptador", adapterInfo?.elmVersion ?: NO_VALUE))
+        add(ConnectionDetail("Último contacto", lastContactMillis?.let { contactText(it, zone) } ?: NO_VALUE))
+        error?.let { add(ConnectionDetail("Último error", it)) }
+    }
+    return ConexionUiState(
+        topBar = topBarState(),
+        demoMode = demoMode,
+        permissionNeeded = !permissionGranted,
+        searching = searching,
+        adapters = candidates.map { it.toRow(selectedAddress) },
+        status = connection,
+        details = details,
+        canConnect = connection != ConnectionStatus.DESCONECTADO || demoMode || selectedAddress != null,
+    )
+}
+
+private fun contactText(millis: Long, zone: ZoneId): String {
+    val time = Instant.ofEpochMilli(millis).atZone(zone)
+        .format(DateTimeFormatter.ofPattern("HH:mm", Locale.forLanguageTag("es-ES")))
+    return "hoy $time"
+}
+
+private fun AdapterCandidate.toRow(selectedAddress: String?): AdapterRow = AdapterRow(
+    id = address,
+    name = name.ifBlank { "Dispositivo sin nombre" },
+    shortAddress = shortAddress(address),
+    transport = if (kind == AdapterKind.BLE) AdapterTransport.BLE else AdapterTransport.CLASICO,
+    probableObd = likelyObd,
+    selected = address == selectedAddress,
+)
+
+/** `00:1D:A5:68:98:8B` -> `00:1D:A5…98:8B` (como en el diseno). */
+fun shortAddress(address: String): String =
+    if (address.length <= ADDRESS_HEAD + ADDRESS_TAIL) {
+        address
+    } else {
+        address.take(ADDRESS_HEAD) + "…" + address.takeLast(ADDRESS_TAIL)
+    }

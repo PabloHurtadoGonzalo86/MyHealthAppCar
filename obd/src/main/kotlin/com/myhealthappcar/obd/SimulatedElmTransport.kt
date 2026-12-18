@@ -1,0 +1,388 @@
+package com.myhealthappcar.obd
+
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+/** Which simulated vehicle [SimulatedElmTransport] pretends to be. */
+public enum class SimulatedScenario {
+    /** No fault codes, MIL off, all monitors complete. */
+    HEALTHY,
+
+    /**
+     * SAMPLE (INVENTED) fault codes so that the UI can be demonstrated: stored P0300, P0301, P0302 (engine ECU) and U0100
+     * (second ECU), pending P0303, permanent P0300, one UDS-only code B1234. They are NOT real faults of any car.
+     */
+    WITH_SAMPLE_FAULTS,
+}
+
+/**
+ * SIMULATED ELM327 adapter and vehicle, for demo mode and tests. Every value it produces is INVENTED: nothing here
+ * describes a real Honda or any other car.
+ *
+ * It speaks the same TEXT an ELM327 prints (echo, `SEARCHING...`, `NO DATA`, `?`, header/PCI/padding frames, the
+ * `014` / `0:` / `1:` multi-line format when headers are off), following the ELM327 datasheet
+ * (https://www.elmelectronics.com/wp-content/uploads/2017/01/ELM327DS.pdf), so that [ObdClient] and its real parser are
+ * exercised end to end. It keeps the adapter state a real chip keeps (echo, linefeeds, spaces, headers, `ATSH` header,
+ * `ATCRA` receive filter, whether the protocol search already ran) and applies the default receive filter 7E8..7EF
+ * (datasheet p. 48).
+ *
+ * Identification: [BANNER] (`ELM327 v2.2 (SIMULADOR)`; the datasheet version history lists v2.2, and says Elm Electronics
+ * never made a v1.5 although many clones claim it), VIN [SIMULATED_VIN] (17 characters, NOT a real VIN), protocol 6.
+ *
+ * Simulated ECUs (request id / response id = request + 8):
+ *  - 0x7E0 / 0x7E8 "engine": OBD and UDS, most PIDs. The ids 0x7E0..0x7E7 are the ones ISO 15765-4 defines.
+ *  - 0x7E1 / 0x7E9: OBD (only a hybrid-pack PID 5B) and UDS.
+ *  - 0x7A0 / 0x7A8 SIMULATED ONLY (made-up id): UDS only; answers ReadDTCInformation with responsePending (7F 19 78)
+ *    first and the real answer afterwards.
+ *  - 0x7B0 / 0x7B8 SIMULATED ONLY (made-up id): UDS only; answers ReadDTCInformation with a negative response 7F 19 22.
+ *
+ * Live values vary with the NUMBER OF REQUESTS made (not with wall-clock time), so tests are deterministic and need no
+ * delays: request n of a live PID uses `t = n` (n = 0 for the first). Supported commands: ATZ, ATWS, ATD, ATI, ATE0/1,
+ * ATL0/1, ATS0/1, ATH0/1, ATCAF0/1, ATSP, ATDP, ATDPN, ATSH hhh, ATCRA [hhh], ATST hh, ATAT0/1/2, ATRV; anything else
+ * answers `?` like the real chip. Vehicle requests are answered for services 01, 03, 07, 09, 0A, 3E and 19.
+ */
+public class SimulatedElmTransport(private val scenario: SimulatedScenario = SimulatedScenario.HEALTHY) : ObdTransport {
+
+    private class SimulatedEcu(
+        val requestId: Int,
+        val answersObd: Boolean,
+        val supportedPids: Set<Int>,
+    ) {
+        val responseId: Int get() = requestId + 8
+    }
+
+    private val ecus: List<SimulatedEcu> = listOf(
+        SimulatedEcu(
+            requestId = 0x7E0,
+            answersObd = true,
+            supportedPids = setOf(
+                0x01, 0x04, 0x05, 0x0B, 0x0C, 0x0D, 0x0F, 0x10, 0x11, 0x1F, 0x20,
+                0x21, 0x2F, 0x33, 0x40,
+                0x42, 0x46, 0x4D, 0x5C, 0x5E, 0x60,
+                0x80, 0xA0, 0xA6,
+            ),
+        ),
+        SimulatedEcu(requestId = 0x7E1, answersObd = true, supportedPids = setOf(0x20, 0x40, 0x5B)),
+        SimulatedEcu(requestId = UDS_ONLY_PENDING_REQUEST_ID, answersObd = false, supportedPids = emptySet()),
+        SimulatedEcu(requestId = UDS_ONLY_NEGATIVE_REQUEST_ID, answersObd = false, supportedPids = emptySet()),
+    )
+
+    private var isOpen = false
+    private var pending: String? = null
+
+    // Adapter state (defaults per datasheet: echo on, linefeeds on, spaces on, headers off, CAF on, header 7DF).
+    private var echo = true
+    private var linefeeds = true
+    private var spaces = true
+    private var headers = false
+    private var autoFormat = true
+    private var header = FUNCTIONAL_REQUEST_ID
+    private var receiveFilter: String? = null
+    private var searched = false
+    private var tick = 0
+
+    override suspend fun open() {
+        isOpen = true
+        pending = null
+    }
+
+    override suspend fun send(command: String) {
+        if (!isOpen) throw ObdProtocolException("SimulatedElmTransport: el transporte no está abierto")
+        pending = process(command)
+    }
+
+    override suspend fun readResponse(timeoutMs: Long): String {
+        if (!isOpen) throw ObdProtocolException("SimulatedElmTransport: el transporte no está abierto")
+        val response = pending ?: throw ObdTimeoutException("SimulatedElmTransport: no hay respuesta pendiente (timeout de $timeoutMs ms)")
+        pending = null
+        return response
+    }
+
+    override suspend fun close() {
+        isOpen = false
+        pending = null
+    }
+
+    // ------------------------------------------------------------------------------------------ command handling
+
+    private fun process(command: String): String {
+        val echoed = echo
+        val compact = command.filter { !it.isWhitespace() }.uppercase()
+        val lines: List<String> = when {
+            compact.isEmpty() -> emptyList()
+            compact.startsWith("AT") -> atCommand(compact.substring(2))
+            else -> obdCommand(compact)
+        }
+        val eol = if (linefeeds) "\r\n" else "\r"
+        return buildString {
+            if (echoed) append(command).append(eol)
+            for (line in lines) append(line).append(eol)
+            append(eol) // blank line before the prompt
+        }
+    }
+
+    private fun resetState() {
+        echo = true
+        linefeeds = true
+        spaces = true
+        headers = false
+        autoFormat = true
+        header = FUNCTIONAL_REQUEST_ID
+        receiveFilter = null
+        searched = false
+    }
+
+    private fun atCommand(rest: String): List<String> {
+        val ok = listOf("OK")
+        return when {
+            rest == "Z" || rest == "WS" -> {
+                resetState()
+                listOf(BANNER)
+            }
+            rest == "D" -> {
+                resetState()
+                ok
+            }
+            rest == "I" -> listOf(BANNER)
+            rest == "E0" -> ok.also { echo = false }
+            rest == "E1" -> ok.also { echo = true }
+            rest == "L0" -> ok.also { linefeeds = false }
+            rest == "L1" -> ok.also { linefeeds = true }
+            rest == "S0" -> ok.also { spaces = false }
+            rest == "S1" -> ok.also { spaces = true }
+            rest == "H0" -> ok.also { headers = false }
+            rest == "H1" -> ok.also { headers = true }
+            rest == "CAF0" -> ok.also { autoFormat = false }
+            rest == "CAF1" -> ok.also { autoFormat = true }
+            rest == "DPN" -> listOf("A6")
+            rest == "DP" -> listOf("AUTO, ${ElmProtocols.nameOf('6')}")
+            rest.startsWith("SP") || rest.startsWith("TP") -> ok.also { searched = false }
+            rest.startsWith("SH") -> setHeader(rest.substring(2))
+            rest == "CRA" -> ok.also { receiveFilter = null }
+            rest.startsWith("CRA") -> setReceiveFilter(rest.substring(3))
+            rest.startsWith("ST") && rest.length == 4 && rest.substring(2).all { it in HEX_DIGITS } -> ok
+            rest == "AT0" || rest == "AT1" || rest == "AT2" -> ok
+            rest == "RV" -> listOf("12.4V")
+            else -> listOf("?")
+        }
+    }
+
+    private fun setHeader(digits: String): List<String> {
+        if (digits.length != 3 || !digits.all { it in HEX_DIGITS }) return listOf("?")
+        header = digits.toInt(16) and 0x7FF
+        return listOf("OK")
+    }
+
+    private fun setReceiveFilter(pattern: String): List<String> {
+        if (pattern.length != 3 || !pattern.all { it in HEX_DIGITS || it == 'X' }) return listOf("?")
+        receiveFilter = pattern
+        return listOf("OK")
+    }
+
+    private fun passesReceiveFilter(id: Int): Boolean {
+        val pattern = receiveFilter ?: return id in 0x7E8..0x7EF
+        val text = id.toHex3()
+        return (0 until 3).all { pattern[it] == 'X' || pattern[it] == text[it] }
+    }
+
+    // ------------------------------------------------------------------------------------------ vehicle requests
+
+    private fun obdCommand(compact: String): List<String> {
+        if (!compact.all { it in HEX_DIGITS }) return listOf("?")
+        // An odd number of digits means a trailing "number of responses" digit (datasheet p. 33).
+        val digits = if (compact.length % 2 == 1) compact.dropLast(1) else compact
+        val request = ElmResponseParser.hexPairs(digits)?.takeIf { it.isNotEmpty() } ?: return listOf("?")
+
+        val out = ArrayList<String>()
+        if (!searched) {
+            out += "SEARCHING..."
+            searched = true
+        }
+        val t = tick
+        if (request[0] == 0x01 && request.size == 2 && request[1] % 0x20 != 0) tick++
+
+        val targets = if (header == FUNCTIONAL_REQUEST_ID) ecus.filter { it.answersObd } else ecus.filter { it.requestId == header }
+        val isFunctional = header == FUNCTIONAL_REQUEST_ID
+        var printed = 0
+        for (ecu in targets) {
+            for (message in answer(ecu, request, t, isFunctional)) {
+                if (!passesReceiveFilter(ecu.responseId)) continue
+                out += render(ecu.responseId, message)
+                printed++
+            }
+        }
+        if (printed == 0) out += "NO DATA"
+        return out
+    }
+
+    /** The diagnostic messages one simulated ECU sends back for [request]; empty = silence. */
+    private fun answer(ecu: SimulatedEcu, request: List<Int>, t: Int, isFunctional: Boolean): List<List<Int>> {
+        val faults = scenario == SimulatedScenario.WITH_SAMPLE_FAULTS
+        return when (request[0]) {
+            0x01 -> if (ecu.answersObd && request.size == 2) mode01(ecu, request[1], t, faults) else emptyList()
+            0x03 -> if (ecu.answersObd) dtcList(ecu, 0x43, faults, STORED_FAULTS) else emptyList()
+            0x07 -> if (ecu.answersObd) dtcList(ecu, 0x47, faults, PENDING_FAULTS) else emptyList()
+            0x0A -> if (ecu.answersObd) dtcList(ecu, 0x4A, faults, PERMANENT_FAULTS) else emptyList()
+            0x09 -> if (request.size == 2) mode09(ecu, request[1]) else emptyList()
+            0x3E -> if (!isFunctional && request == listOf(0x3E, 0x00)) listOf(listOf(0x7E, 0x00)) else emptyList()
+            0x19 -> if (!isFunctional && request == UdsDefinitions.REQUEST_DTC_BY_STATUS_MASK_FF) udsDtcInformation(ecu, faults) else emptyList()
+            else -> emptyList()
+        }
+    }
+
+    private fun mode01(ecu: SimulatedEcu, pid: Int, t: Int, faults: Boolean): List<List<Int>> {
+        if (pid % 0x20 == 0) {
+            if (pid != 0 && pid !in ecu.supportedPids) return emptyList()
+            val mask = IntArray(4)
+            for (supported in ecu.supportedPids) {
+                val offset = supported - pid - 1
+                if (offset in 0 until 32) mask[offset / 8] = mask[offset / 8] or (0x80 shr (offset % 8))
+            }
+            return listOf(listOf(0x41, pid) + mask.toList())
+        }
+        if (pid !in ecu.supportedPids) return emptyList()
+        return listOf(listOf(0x41, pid) + pidData(pid, t, faults))
+    }
+
+    private fun pidData(pid: Int, t: Int, faults: Boolean): List<Int> {
+        fun wave(base: Double, amplitude: Double, speed: Double) = base + amplitude * sin(speed * t)
+        fun byte(value: Double) = listOf(value.roundToInt().coerceIn(0, 255))
+        fun word(value: Int) = listOf((value shr 8) and 0xFF, value and 0xFF)
+        fun percent(value: Double) = byte(value * 255.0 / 100.0)
+        return when (pid) {
+            // monitor status: MIL on and 3 codes in the fault scenario; evaporative monitor incomplete (D2 = 1)
+            0x01 -> if (faults) listOf(0x80 or 3, 0x07, 0x65, 0x04) else listOf(0x00, 0x07, 0x65, 0x00)
+            0x04 -> percent(wave(35.0, 10.0, 0.25))
+            0x05 -> byte(wave(80.0, 2.0, 0.1) + 40.0)
+            0x0B -> byte(wave(40.0, 20.0, 0.2))
+            0x0C -> word((wave(1000.0, 600.0, 0.3) * 4.0).roundToInt())
+            0x0D -> byte(wave(40.0, 30.0, 0.2))
+            0x0F -> byte(30.0 + 40.0)
+            0x10 -> word((wave(4.0, 2.0, 0.3) * 100.0).roundToInt())
+            0x11 -> percent(wave(20.0, 10.0, 0.25))
+            0x1F -> word(120 + 2 * t)
+            0x21 -> word(if (faults) 123 else 0)
+            0x2F -> percent(55.0)
+            0x33 -> byte(101.0)
+            0x42 -> word(13_800)
+            0x46 -> byte(22.0 + 40.0)
+            0x4D -> word(if (faults) 15 else 0)
+            0x5B -> percent(wave(62.0, 5.0, 0.15))
+            0x5C -> byte(85.0 + 40.0)
+            0x5E -> word((wave(1.5, 0.5, 0.3) * 20.0).roundToInt())
+            0xA6 -> listOf(0x00, 0x01, 0xE2, 0x40) // 123456 / 10 = 12345.6 km
+            else -> emptyList()
+        }
+    }
+
+    private fun dtcList(ecu: SimulatedEcu, responseSid: Int, faults: Boolean, table: Map<Int, List<Int>>): List<List<Int>> {
+        val codes = if (faults) table[ecu.requestId].orEmpty() else emptyList()
+        val payload = ArrayList<Int>()
+        payload += responseSid
+        payload += codes.size
+        payload += codes.flatMap { listOf((it shr 8) and 0xFF, it and 0xFF) }
+        return listOf(payload)
+    }
+
+    private fun mode09(ecu: SimulatedEcu, pid: Int): List<List<Int>> {
+        if (ecu.requestId != 0x7E0) return emptyList()
+        return when (pid) {
+            0x00 -> listOf(listOf(0x49, 0x00, 0x40, 0x00, 0x00, 0x00)) // only PID 02 (VIN)
+            0x02 -> listOf(listOf(0x49, 0x02, 0x01) + SIMULATED_VIN.map { it.code })
+            else -> emptyList()
+        }
+    }
+
+    private fun udsDtcInformation(ecu: SimulatedEcu, faults: Boolean): List<List<Int>> {
+        fun positive(records: List<List<Int>>): List<Int> = listOf(0x59, 0x02, 0xFF) + records.flatten()
+        val none = emptyList<List<Int>>()
+        return when (ecu.requestId) {
+            0x7E0 -> listOf(
+                positive(
+                    if (faults) {
+                        listOf(
+                            listOf(0x03, 0x00, 0x00, 0x09), // P0300, testFailed + confirmedDTC
+                            listOf(0x03, 0x01, 0x00, 0x09), // P0301
+                            listOf(0x03, 0x02, 0x00, 0x08), // P0302, confirmedDTC only
+                        )
+                    } else {
+                        none
+                    },
+                ),
+            )
+            0x7E1 -> listOf(positive(if (faults) listOf(listOf(0xC1, 0x00, 0x00, 0x08)) else none)) // U0100
+            UDS_ONLY_PENDING_REQUEST_ID -> listOf(
+                listOf(0x7F, 0x19, 0x78),
+                positive(if (faults) listOf(listOf(0x92, 0x34, 0x00, 0x09)) else none), // B1234
+            )
+            UDS_ONLY_NEGATIVE_REQUEST_ID -> listOf(listOf(0x7F, 0x19, 0x22)) // conditionsNotCorrect
+            else -> emptyList()
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------ text rendering
+
+    /** Lines the adapter prints for one diagnostic message, honouring the H / S / CAF settings. */
+    private fun render(responseId: Int, payload: List<Int>): List<String> {
+        val raw = headers || !autoFormat
+        val frames = isoTpFrames(payload)
+        if (raw) {
+            return frames.map { frame ->
+                val tokens = (if (headers) listOf(responseId.toHex3()) else emptyList()) + frame.map { it.toHex2() }
+                tokens.joinToString(if (spaces) " " else "")
+            }
+        }
+        // Headers off, CAF on: single frames as bare payload, multi-frame as "length" + "n: bytes" lines.
+        val separator = if (spaces) " " else ""
+        if (frames.size == 1) return listOf(payload.joinToString(separator) { it.toHex2() })
+        val lines = ArrayList<String>()
+        lines += payload.size.toString(16).uppercase().padStart(3, '0')
+        var offset = 0
+        for (index in frames.indices) {
+            val take = if (index == 0) 6 else 7
+            val chunk = payload.drop(offset).take(take)
+            offset += chunk.size
+            lines += "${(index and 0x0F).toString(16).uppercase()}:" + (if (spaces) " " else "") + chunk.joinToString(separator) { it.toHex2() }
+        }
+        return lines
+    }
+
+    /** ISO 15765-2 frames with PCI, padded to 8 data bytes with 00 (as the datasheet's examples show). */
+    private fun isoTpFrames(payload: List<Int>): List<List<Int>> {
+        if (payload.size <= 7) return listOf(pad(listOf(payload.size) + payload))
+        val frames = ArrayList<List<Int>>()
+        frames += pad(listOf(0x10 or (payload.size shr 8), payload.size and 0xFF) + payload.take(6))
+        var offset = 6
+        var sequence = 1
+        while (offset < payload.size) {
+            frames += pad(listOf(0x20 or (sequence and 0x0F)) + payload.drop(offset).take(7))
+            offset += 7
+            sequence++
+        }
+        return frames
+    }
+
+    private fun pad(bytes: List<Int>): List<Int> = bytes + List(8 - bytes.size) { 0x00 }
+
+    public companion object {
+        /** Text printed at reset and by `ATI`. */
+        public const val BANNER: String = "ELM327 v2.2 (SIMULADOR)"
+
+        /** The simulated VIN: 17 characters, NOT a real VIN. */
+        public const val SIMULATED_VIN: String = "SIMULATED0000000X"
+
+        /** SIMULATED ONLY: made-up request id of a UDS-only ECU that answers 7F 19 78 (responsePending) before its real answer. */
+        public const val UDS_ONLY_PENDING_REQUEST_ID: Int = 0x7A0
+
+        /** SIMULATED ONLY: made-up request id of a UDS-only ECU that answers 7F 19 22 (conditionsNotCorrect). */
+        public const val UDS_ONLY_NEGATIVE_REQUEST_ID: Int = 0x7B0
+
+        private const val FUNCTIONAL_REQUEST_ID = 0x7DF
+        private const val HEX_DIGITS = "0123456789ABCDEF"
+
+        // OBD DTC words (two bytes each) per simulated ECU request id; SAMPLE DATA ONLY.
+        private val STORED_FAULTS: Map<Int, List<Int>> = mapOf(0x7E0 to listOf(0x0300, 0x0301, 0x0302), 0x7E1 to listOf(0xC100))
+        private val PENDING_FAULTS: Map<Int, List<Int>> = mapOf(0x7E0 to listOf(0x0303))
+        private val PERMANENT_FAULTS: Map<Int, List<Int>> = mapOf(0x7E0 to listOf(0x0300))
+    }
+}

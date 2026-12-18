@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Fondo oscuro del diseno (bg #0E1116) desde el primer fotograma, sin destello blanco al abrir. -->
+    <style name="Theme.MyHealthAppCar" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0E1116</item>
+        <item name="android:colorBackground">#0E1116</item>
+    </style>
+</resources>
