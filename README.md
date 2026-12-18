@@ -1,0 +1,48 @@
+# MyHealthAppCar
+
+App Android (Kotlin + Jetpack Compose) para ver la salud de un **Honda Jazz 1.5 i-MMD Hybrid** como en un taller:
+resumen con puntuación, auto-escaneo de centralitas, datos en vivo y códigos de fallo.
+
+> **Solo lectura.** La app nunca borra códigos ni escribe en el coche.
+
+## Qué hace y qué no (límites honestos)
+
+- Android Auto **no** da acceso a las centralitas del coche. Para diagnosticar hace falta un adaptador **OBD-II
+  ELM327/STN por Bluetooth** conectado al puerto OBD. Ver [`docs/ADAPTADORES_OBD.md`](docs/ADAPTADORES_OBD.md).
+- Con OBD-II estándar se leen: PIDs soportados, datos en vivo, estado de monitores (readiness), códigos
+  almacenados/pendientes/permanentes y VIN. Además se sondean los identificadores CAN para descubrir centralitas
+  y se lee su lista de códigos por UDS (0x19) solo donde contestan.
+- Las centralitas propietarias de Honda (ABS, airbags, carrocería, híbrido) **no están verificadas**: la app las
+  muestra como «sin datos» / «no verificado» en lugar de darlas por sanas.
+- No hay tabla de descripciones de códigos DTC escrita de memoria: se muestra el código decodificado
+  estructuralmente (sistema, genérico/fabricante) y «sin descripción verificada».
+- **Modo demo** (por defecto, sin adaptador): datos simulados, siempre rotulados «MODO DEMO · DATOS SIMULADOS».
+
+## Compilar e instalar
+
+Requisitos: JDK 21, Android SDK (con `local.properties` → `sdk.dir=...`).
+
+```powershell
+./gradlew :app:assembleDebug
+# APK: app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+En el móvil: activar «Instalar apps desconocidas» para la fuente desde la que se abra el APK.
+Para usar el adaptador, conceder el permiso de dispositivos cercanos (Bluetooth) cuando la app lo pida.
+
+## Estructura
+
+| Carpeta | Contenido |
+| --- | --- |
+| `obd/` | Librería Kotlin/JVM: cliente ELM327/OBD-II/UDS de solo lectura, simulador y tests |
+| `app/` | App Compose: pantallas, tokens de diseño, Bluetooth, ViewModel |
+| `docs/` | Guía de adaptadores OBD con fuentes |
+
+Normas del proyecto y comandos de validación: [`AGENTS.md`](AGENTS.md).
+
+## Diseño
+
+La interfaz sigue el diseño generado con Juice (variante «Diagnóstico OBD2» y pantalla «Conexión»); los tokens están en
+`app/src/main/kotlin/com/myhealthappcar/ui/theme/Tokens.kt`. Tipografías Inter y JetBrains Mono (licencia OFL, ver
+`THIRD_PARTY_NOTICES.md`).
