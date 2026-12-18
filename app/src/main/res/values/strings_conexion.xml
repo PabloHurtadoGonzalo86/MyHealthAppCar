@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Barra superior -->
+    <string name="conexion_back_cd">Volver</string>
+    <string name="conexion_title">Conexión</string>
+    <string name="conexion_obd_chip_cd">Estado OBD: %1$s</string>
+
+    <!-- Permiso de Bluetooth -->
+    <string name="conexion_perm_title">Se necesita permiso de Bluetooth</string>
+    <string name="conexion_perm_button">Conceder permiso</string>
+
+    <!-- Modo demo -->
+    <string name="conexion_demo_title">Modo demo</string>
+    <string name="conexion_demo_sub">Usa datos simulados, sin adaptador</string>
+    <string name="conexion_demo_switch_cd">Activar modo demo</string>
+
+    <!-- Adaptador OBD -->
+    <string name="conexion_section_adapter">Adaptador OBD</string>
+    <string name="conexion_search">Buscar adaptadores</string>
+    <string name="conexion_searching">Buscando…</string>
+    <string name="conexion_adapters_cd">Dispositivos Bluetooth encontrados</string>
+    <string name="conexion_chip_probable_obd">Probable OBD</string>
+    <string name="conexion_transport_ble">BLE</string>
+    <string name="conexion_transport_classic">Clásico</string>
+    <string name="conexion_empty_adapters">No se han encontrado adaptadores</string>
+    <string name="conexion_empty_searching">Buscando adaptadores…</string>
+
+    <!-- Estado de la conexión -->
+    <string name="conexion_section_status">Estado de la conexión</string>
+    <string name="conexion_disconnect">Desconectar</string>
+    <string name="conexion_connect">Conectar</string>
+
+    <!-- Nota al pie -->
+    <string name="conexion_readonly_note">La app solo lee datos del coche; nunca borra fallos ni modifica centralitas.</string>
+</resources>

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Pantalla En vivo: copia exacta de los textos de design_v2.html -->
+    <string name="envivo_gauge_rpm_label">RPM</string>
+    <string name="envivo_gauge_rpm_unit">rpm</string>
+    <string name="envivo_gauge_speed_label">VELOCIDAD</string>
+    <string name="envivo_gauge_speed_unit">km/h</string>
+    <string name="envivo_telemetry_label">Telemetría OBD2</string>
+    <string name="envivo_value_unavailable">—</string>
+
+    <!-- Accesibilidad de los relojes (no existen en el HTML: aria-hidden en el SVG) -->
+    <string name="envivo_rpm_description">Revoluciones por minuto: %1$s</string>
+    <string name="envivo_rpm_description_unavailable">Revoluciones por minuto: sin datos</string>
+    <string name="envivo_speed_description">Velocidad: %1$s kilómetros por hora</string>
+    <string name="envivo_speed_description_unavailable">Velocidad: sin datos</string>
+</resources>

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="escaneo_percent">%1$d %%</string>
+
+    <plurals name="escaneo_ecu_responded">
+        <item quantity="one">Respondió · %d fallo</item>
+        <item quantity="other">Respondió · %d fallos</item>
+    </plurals>
+    <string name="escaneo_ecu_responded_unknown_count">Respondió</string>
+    <string name="escaneo_ecu_no_response">Sin respuesta</string>
+    <string name="escaneo_ecu_unverified">No verificado</string>
+
+    <string name="escaneo_button_report">Informe</string>
+    <string name="escaneo_button_rescan">Reescanear</string>
+</resources>
