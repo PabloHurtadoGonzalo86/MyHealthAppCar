@@ -20,6 +20,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.myhealthappcar.R
 import com.myhealthappcar.ui.model.EnVivoUiState
 import com.myhealthappcar.ui.model.LiveReading
@@ -141,13 +142,13 @@ private fun LiveCard(reading: LiveReading, sparklineColor: Color, modifier: Modi
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             BasicText(
                 text = reading.value,
-                modifier = Modifier.alignByBaseline(),
+                modifier = Modifier.alignByBaseline().cssLineBox(24.sp),
                 style = envivoTextStyle(
                     fontFamily = AppFonts.Mono,
                     fontSize = 24f,
                     fontWeight = FontWeight.Bold,
                     color = AppColors.InkPrimary,
-                    lineHeightMultiplier = 1f,
+                    lineHeightMultiplier = null,
                     letterSpacingEm = -0.03f,
                 ),
             )

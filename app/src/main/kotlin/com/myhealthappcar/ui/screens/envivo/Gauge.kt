@@ -23,6 +23,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.myhealthappcar.ui.theme.AppColors
 import com.myhealthappcar.ui.theme.AppFonts
 import com.myhealthappcar.ui.theme.AppRadius
@@ -113,13 +114,13 @@ internal fun GaugeCard(
         }
         BasicText(
             text = value,
-            modifier = Modifier.negativeTopMargin(18.dp),
+            modifier = Modifier.negativeTopMargin(18.dp).cssLineBox(26.sp),
             style = envivoTextStyle(
                 fontFamily = AppFonts.Mono,
                 fontSize = 26f,
                 fontWeight = FontWeight.Bold,
                 color = AppColors.InkPrimary,
-                lineHeightMultiplier = 1f,
+                lineHeightMultiplier = null,
                 letterSpacingEm = -0.03f,
             ),
         )
