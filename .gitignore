@@ -1,0 +1,36 @@
+# Gradle / Android
+.gradle/
+build/
+!gradle/wrapper/gradle-wrapper.jar
+local.properties
+*.iml
+.idea/
+.kotlin/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Documentos personales y material de trabajo: NUNCA al repo (es publico)
+*.pdf
+*.PDF
+*.mp4
+*.MP4
+*.mov
+*.jpeg
+*.jpg
+/docs/private/
+/scratch/
+
+# Secretos
+.env
+.env.*
+secrets.properties
+
+# OS / editores
+.DS_Store
+Thumbs.db
+.vscode/
