@@ -16,6 +16,10 @@ resumen con puntuación, auto-escaneo de centralitas, datos en vivo y códigos d
   muestra como «sin datos» / «no verificado» en lugar de darlas por sanas.
 - No hay tabla de descripciones de códigos DTC escrita de memoria: se muestra el código decodificado
   estructuralmente (sistema, genérico/fabricante) y «sin descripción verificada».
+- Las tarjetas de sistemas (Motor, Transmisión, Emisiones, Batería híbrida) se derivan **solo de los códigos
+  OBD-II genéricos** (modos 03/07/0A, agrupados por rango SAE J2012) y de los PIDs estándar. «OK» / «0 fallos»
+  significa «ninguna anomalía en esos datos estándar», **no** una prueba de la centralita propietaria; no hay
+  umbrales validados para valores como la batería híbrida. La puntuación 0–100 es orientativa (fórmula en `HealthModel`).
 - **Modo demo** (por defecto, sin adaptador): datos simulados, siempre rotulados «MODO DEMO · DATOS SIMULADOS».
 
 ## Compilar e instalar
