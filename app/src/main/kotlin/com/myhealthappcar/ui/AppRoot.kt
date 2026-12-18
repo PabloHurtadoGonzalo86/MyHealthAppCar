@@ -11,6 +11,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.myhealthappcar.data.bluetooth.requiredBluetoothPermissions
 import com.myhealthappcar.ui.model.AppTab
@@ -27,6 +29,9 @@ fun AppRoot(viewModel: HealthViewModel) {
     val core by viewModel.core.collectAsStateWithLifecycle()
     var showConnection by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
+
+    // Si el permiso se concede o revoca desde Ajustes del sistema, se lee de nuevo al volver a la app.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refreshPermission() }
 
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         viewModel.refreshPermission()

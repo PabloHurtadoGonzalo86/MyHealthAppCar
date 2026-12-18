@@ -38,15 +38,24 @@ object LiveSpecs {
 
 /**
  * Acumula las lecturas en vivo y el historico corto de cada una para la sparkline.
+ * Una lectura que lleva mas de [maxAgeMillis] sin renovarse deja de mostrarse (el coche dejo de contestar ese PID):
+ * un valor congelado no se presenta como actual. [clock] devuelve milisegundos y se inyecta para poder probarlo.
  * No es seguro entre hilos: lo usa una sola corrutina (el bucle de sondeo del ViewModel).
  */
-class LiveTracker(private val historySize: Int = DEFAULT_HISTORY) {
+class LiveTracker(
+    private val historySize: Int = DEFAULT_HISTORY,
+    private val maxAgeMillis: Long = DEFAULT_MAX_AGE_MS,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
     private val latest = LinkedHashMap<Int, PidReading>()
+    private val updatedAt = HashMap<Int, Long>()
     private val history = HashMap<Int, ArrayDeque<Float>>()
 
     fun update(readings: Map<Int, PidReading>) {
+        val now = clock()
         for ((pid, reading) in readings) {
             latest[pid] = reading
+            updatedAt[pid] = now
             val spec = LiveSpecs.all.firstOrNull { it.pid == pid } ?: continue
             val samples = history.getOrPut(pid) { ArrayDeque() }
             samples.addLast(normalize(spec, reading.value))
@@ -56,14 +65,22 @@ class LiveTracker(private val historySize: Int = DEFAULT_HISTORY) {
 
     fun reset() {
         latest.clear()
+        updatedAt.clear()
         history.clear()
+    }
+
+    /** La ultima lectura del PID, o null si no hay ninguna o ya caduco. */
+    private fun fresh(pid: Int): PidReading? {
+        val reading = latest[pid] ?: return null
+        val age = clock() - (updatedAt[pid] ?: return null)
+        return reading.takeIf { age <= maxAgeMillis }
     }
 
     fun toUiState(): EnVivoUiState {
         val readings = LiveSpecs.all
             .filter { it.pid != LiveSpecs.PID_RPM && it.pid != LiveSpecs.PID_SPEED }
             .mapNotNull { spec ->
-                val reading = latest[spec.pid] ?: return@mapNotNull null
+                val reading = fresh(spec.pid) ?: return@mapNotNull null
                 LiveReading(
                     label = spec.label,
                     value = format(reading.value, spec.decimals),
@@ -72,14 +89,20 @@ class LiveTracker(private val historySize: Int = DEFAULT_HISTORY) {
                 )
             }
         return EnVivoUiState(
-            rpm = latest[LiveSpecs.PID_RPM]?.value?.toInt(),
-            speedKmh = latest[LiveSpecs.PID_SPEED]?.value?.toInt(),
+            rpm = fresh(LiveSpecs.PID_RPM)?.value?.toInt(),
+            speedKmh = fresh(LiveSpecs.PID_SPEED)?.value?.toInt(),
             readings = readings,
         )
     }
 
     companion object {
         const val DEFAULT_HISTORY = 30
+
+        /**
+         * Margen sobre una vuelta completa de la rotacion de PIDs lentos (2 por ciclo de ~0,5-1,5 s con ~10 PIDs:
+         * unos 5-8 s en un adaptador lento). Un PID que no se renueva en este tiempo ya no contesta.
+         */
+        const val DEFAULT_MAX_AGE_MS = 20_000L
 
         fun normalize(spec: LiveSpec, value: Double): Float =
             ((value - spec.min) / (spec.max - spec.min)).coerceIn(0.0, 1.0).toFloat()
