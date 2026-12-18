@@ -848,10 +848,13 @@ private fun StatusCard(details: List<ConnectionDetail>, status: ConnectionStatus
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                BasicText(text = detail.label, modifier = Modifier.weight(1f), style = StatusKeyStyle)
+                // La etiqueta mantiene su ancho natural y el valor ocupa el resto, alineado a la derecha: un valor
+                // largo (p. ej. el protocolo detectado) se parte en varias lineas sin aplastar la etiqueta.
+                BasicText(text = detail.label, style = StatusKeyStyle)
                 BasicText(
                     text = detail.value,
-                    style = StatusValueStyle.copy(color = detailColor(detail, status)),
+                    modifier = Modifier.weight(1f),
+                    style = StatusValueStyle.copy(color = detailColor(detail, status), textAlign = TextAlign.End),
                 )
             }
         }
