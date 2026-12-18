@@ -26,6 +26,7 @@ import com.myhealthappcar.ui.model.DtcListKind
 import com.myhealthappcar.ui.model.EnVivoUiState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -36,6 +37,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import java.io.IOException
 
 /** Todo el estado de la app en bruto. Las pantallas reciben su version formateada (ver `AppUiMapping`). */
 data class AppCore(
@@ -75,6 +78,7 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
     private var sessionJob: Job? = null
     private var scanJob: Job? = null
     private var searchJob: Job? = null
+    private var teardownJob: Job? = null
     private var session: DiagnosticsSession? = null
     private var knownKinds: Map<String, AdapterKind> = emptyMap()
 
@@ -103,7 +107,11 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
     fun setDemoMode(enabled: Boolean) {
         if (_core.value.demoMode == enabled) return
         viewModelScope.launch {
-            settings.setDemoMode(enabled)
+            try {
+                settings.setDemoMode(enabled)
+            } catch (_: IOException) {
+                // No se pudo guardar la preferencia: el cambio de modo sigue valiendo para esta sesion.
+            }
             disconnectInternal()
             live.reset()
             _core.update {
@@ -166,23 +174,46 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
 
     fun connect() {
         if (sessionJob?.isActive == true) return
-        sessionJob = viewModelScope.launch { runSession() }
+        sessionJob = viewModelScope.launch {
+            // Si se esta cerrando una sesion anterior, se espera: un adaptador ELM suele admitir un solo enlace.
+            teardownJob?.join()
+            runSession()
+        }
     }
 
     fun disconnect() {
-        viewModelScope.launch {
+        teardownJob = viewModelScope.launch {
             disconnectInternal()
-            _core.update { it.copy(connection = ConnectionStatus.DESCONECTADO, scanning = false, loadingSnapshot = false) }
+            live.reset()
+            _core.update {
+                it.copy(
+                    connection = ConnectionStatus.DESCONECTADO,
+                    live = live.toUiState(),
+                    scanning = false,
+                    loadingSnapshot = false,
+                )
+            }
         }
     }
 
     private suspend fun disconnectInternal() {
-        scanJob?.cancelAndJoin()
-        sessionJob?.cancelAndJoin()
-        sessionJob = null
+        // Se captura y se limpia todo antes de cancelar: un connect() posterior no puede pisar lo que se esta cerrando.
+        val scan = scanJob
+        val job = sessionJob
         val closing = session
+        scanJob = null
+        sessionJob = null
         session = null
+        scan?.cancelAndJoin()
+        job?.cancelAndJoin()
         if (closing != null) closeQuietly(closing)
+    }
+
+    /** Libera el adaptador de una sesion que ha terminado por un fallo (la cancelada la cierra [disconnectInternal]). */
+    private suspend fun releaseFailed(failed: DiagnosticsSession) {
+        scanJob?.cancel()
+        if (session === failed) session = null
+        withContext(NonCancellable) { closeQuietly(failed) }
     }
 
     private suspend fun closeQuietly(closing: DiagnosticsSession) {
@@ -244,18 +275,32 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
         } catch (e: Exception) {
             failSession(e.message ?: "No se pudo comunicar con el adaptador.")
         }
+        // Se llega aqui solo si la sesion acabo por un fallo: se libera el adaptador para poder reconectar.
+        releaseFailed(current)
     }
 
     private suspend fun rememberAdapter(start: AppCore) {
         if (start.demoMode) return
         val address = start.selectedAddress ?: return
         val kind = knownKinds[address] ?: return
-        settings.setLastAdapter(address, kind.name)
+        try {
+            settings.setLastAdapter(address, kind.name)
+        } catch (_: IOException) {
+            // No poder guardar el ultimo adaptador no debe tumbar una conexion sana.
+        }
     }
 
     private fun failSession(message: String) {
+        // Los datos en vivo caducan con la conexion: no se dejan en pantalla como si fueran actuales.
+        live.reset()
         _core.update {
-            it.copy(connection = ConnectionStatus.DESCONECTADO, error = message, loadingSnapshot = false, scanning = false)
+            it.copy(
+                connection = ConnectionStatus.DESCONECTADO,
+                error = message,
+                live = live.toUiState(),
+                loadingSnapshot = false,
+                scanning = false,
+            )
         }
     }
 
@@ -271,8 +316,13 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
                 batch += slow[cursor % slow.size]
                 cursor++
             }
+            if (batch.isEmpty()) {
+                // El coche no declara ningun PID en vivo: no se habla con el, asi que no se inventa un "ultimo contacto".
+                delay(POLL_DELAY_MS)
+                continue
+            }
             val readings = current.readPids(batch)
-            if (readings.isEmpty() && batch.isNotEmpty()) {
+            if (readings.isEmpty()) {
                 emptyCycles++
                 if (emptyCycles >= MAX_EMPTY_CYCLES) {
                     failSession("El coche dejó de responder. Comprueba el contacto y el adaptador.")
@@ -294,20 +344,25 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
      * [showTab] lleva al usuario a la pestana Escaneo (como el boton "Iniciar auto-escaneo" del diseno).
      */
     fun startScan(showTab: Boolean = true) {
-        val current = session ?: return
+        val current = session
+        if (current == null) {
+            _core.update { it.copy(error = "Conecta primero con el coche (ajustes de conexión) para escanear.") }
+            return
+        }
         if (scanJob?.isActive == true) return
         scanJob = viewModelScope.launch {
             _core.update { it.copy(scanning = true, scanProgress = 0, tab = if (showTab) AppTab.ESCANEO else it.tab) }
             try {
                 val entries = current.scanEcus { percent -> _core.update { it.copy(scanProgress = percent) } }
-                val refreshed = current.readSnapshot()
-                live.update(refreshed.readings)
+                // El resultado del escaneo (que puede tardar minutos) se publica ya: no depende de la relectura.
+                _core.update { it.copy(scanEntries = entries, scanProgress = 100) }
+                val refreshed = refreshSnapshot(current)
+                if (refreshed != null) live.update(refreshed.readings)
                 _core.update {
                     it.copy(
-                        scanEntries = entries,
-                        snapshot = refreshed,
+                        // Una relectura vacia (el coche no contesto) no borra la foto buena anterior.
+                        snapshot = refreshed ?: it.snapshot,
                         scanning = false,
-                        scanProgress = 100,
                         lastScanAtMillis = System.currentTimeMillis(),
                     )
                 }
@@ -317,6 +372,15 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
                 _core.update { it.copy(scanning = false, error = e.message ?: "El auto-escaneo falló.") }
             }
         }
+    }
+
+    /** Relee la foto tras un escaneo; null si fallo o no trae ningun PID (no se sustituye una foto buena por una vacia). */
+    private suspend fun refreshSnapshot(current: DiagnosticsSession): ObdSnapshot? = try {
+        current.readSnapshot().takeIf { it.supportedPids.isNotEmpty() }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
     }
 
     override fun onCleared() {
