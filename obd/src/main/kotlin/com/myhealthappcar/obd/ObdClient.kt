@@ -8,7 +8,8 @@ import kotlinx.coroutines.withContext
 
 /**
  * Honest OBD-II / ELM327 client over an [ObdTransport]. READ-ONLY by construction: every vehicle request goes through
- * [ReadOnlyGuard], which only lets through `01 xx`, `09 xx`, `03`, `07`, `0A`, `19 02 FF` and `3E 00`.
+ * [ReadOnlyGuard], which only lets through `01 xx`, `09 xx`, `03`, `07`, `0A`, `19 02 FF`, `3E 00` and
+ * the `22 xx xx` listed in [HondaReads].
  *
  * Primary sources (all read, see the KDoc of each helper for details):
  *  - ELM327 datasheet, https://www.elmelectronics.com/wp-content/uploads/2017/01/ELM327DS.pdf (revision DSK, 95 pages)
@@ -316,6 +317,42 @@ public class ObdClient(private val transport: ObdTransport) {
             selectHeader(can.headerCommand(ecu.requestId))
             selectFilter(can.receiveFilterCommand(ecu.responseId))
             readUdsDtcsSelected(ecu)
+        } finally {
+            withContext(NonCancellable) { restoreFunctionalDefaults(can, restoreTimeout = false) }
+        }
+    }
+
+    /**
+     * UDS ReadDataByIdentifier `22 <did>` to the one ECU of [read], which must be in [HondaReads.ALL]; 29-bit CAN only. A
+     * positive reply is `62 <did> <data>`, a negative one `7F 22 <NRC>` (Wikipedia "Unified Diagnostic Services"). The
+     * adapter's header and filter are restored afterwards. Same caveat about flow control as [readUdsDtcs].
+     *
+     * @throws ObdProtocolException when the connection is not 29-bit CAN or the answer is incomplete.
+     */
+    public suspend fun readHonda(read: HondaRead): HondaReadResult = lock.withLock {
+        require(read in HondaReads.ALL) { "Lectura de Honda fuera de la lista" }
+        val can = requireCanAddressing()
+        if (can != CanAddressing.TWENTY_NINE_BIT) {
+            throw ObdProtocolException("Las lecturas de Honda necesitan CAN de 29 bits")
+        }
+        val requestId = 0x18DA00F1 or (read.ecu shl 8)
+        val responseId = CanAddressing.responseIdFor29Bit(requestId)
+        try {
+            selectHeader(can.headerCommand(requestId))
+            selectFilter(can.receiveFilterCommand(responseId))
+            val sid = UdsDefinitions.SID_READ_DATA_BY_IDENTIFIER
+            val reply = request(listOf(sid, read.did shr 8, read.did and 0xFF))
+            reply.failIfUnusable("Lectura de Honda ${read.did.toString(16).uppercase()}")
+            val mine = reply.messages.filter { it.canId == responseId }.map { it.data }
+            val positive = mine.firstOrNull {
+                it.size > 3 && it[0] == sid + UdsDefinitions.POSITIVE_OFFSET && ((it[1] shl 8) or it[2]) == read.did
+            }
+            val negative = mine.lastOrNull { it.size >= 3 && it[0] == UdsDefinitions.NEGATIVE_RESPONSE && it[1] == sid }
+            when {
+                positive != null -> HondaReadResult.Ok(positive.drop(3))
+                negative != null -> HondaReadResult.Negative(negative[2])
+                else -> HondaReadResult.NoResponse
+            }
         } finally {
             withContext(NonCancellable) { restoreFunctionalDefaults(can, restoreTimeout = false) }
         }

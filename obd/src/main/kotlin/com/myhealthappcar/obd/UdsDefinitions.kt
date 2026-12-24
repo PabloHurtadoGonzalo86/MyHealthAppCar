@@ -16,6 +16,7 @@ package com.myhealthappcar.obd
  */
 internal object UdsDefinitions {
     const val SID_READ_DTC_INFORMATION = 0x19
+    const val SID_READ_DATA_BY_IDENTIFIER = 0x22
     const val SID_TESTER_PRESENT = 0x3E
     const val POSITIVE_OFFSET = 0x40
     const val NEGATIVE_RESPONSE = 0x7F
@@ -123,6 +124,7 @@ internal object UdsDefinitions {
  *  - `03`, `07`, `0A` (read stored / pending / permanent DTCs): 1 byte
  *  - `19 02 FF` (UDS ReadDTCInformation, reportDTCByStatusMask)
  *  - `3E 00` (UDS TesterPresent)
+ *  - `22 xx xx` (UDS ReadDataByIdentifier), only for the identifiers in [HondaReads]
  *
  * In particular this excludes service 04 (clear DTCs), 08, 10, 11, 14, 27, 28, 2E, 2F, 31, 34 to 38, 3D, 85 and so on.
  * AT commands configure the adapter (never an ECU) and are not subject to this list.
@@ -135,6 +137,8 @@ internal object ReadOnlyGuard {
             0x03, 0x07, 0x0A -> request.size == 1
             UdsDefinitions.SID_READ_DTC_INFORMATION -> request == UdsDefinitions.REQUEST_DTC_BY_STATUS_MASK_FF
             UdsDefinitions.SID_TESTER_PRESENT -> request == UdsDefinitions.REQUEST_TESTER_PRESENT
+            UdsDefinitions.SID_READ_DATA_BY_IDENTIFIER ->
+                request.size == 3 && HondaReads.isListed((request[1] shl 8) or request[2])
             else -> false
         }
     }

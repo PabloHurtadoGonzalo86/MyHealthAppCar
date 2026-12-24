@@ -1,6 +1,9 @@
 package com.myhealthappcar.ui
 
 import com.myhealthappcar.diag.LiveSpecs
+import com.myhealthappcar.obd.HondaRead
+import com.myhealthappcar.obd.HondaReadResult
+import com.myhealthappcar.obd.HondaReads
 import kotlinx.coroutines.delay
 
 private const val RECONNECT_DELAY_MS = 10_000L
@@ -47,6 +50,41 @@ internal class RecordOnlyPids(supported: Set<Int>) {
             val pid = rest.removeFirst()
             add(pid)
             if (pid !in FIXED_PIDS) rest.addLast(pid)
+        }
+    }
+}
+
+/** Fallos seguidos con los que se deja de pedir una lectura: el coche no la tiene, o no sabe contestarla. */
+private const val MAX_FAILURES = 3
+
+/**
+ * Decide que lectura propia de Honda toca. La lista no esta probada en este coche, asi que cada una se estrena con el
+ * coche parado y en marcha solo se repiten las que ya contestaron, salvo las de los frenos, que nunca se piden rodando.
+ */
+internal class HondaRecorder(reads: List<HondaRead> = HondaReads.ALL) {
+    private val untried = ArrayDeque(reads)
+    private val known = ArrayDeque<HondaRead>()
+    private val failures = HashMap<HondaRead, Int>()
+
+    fun next(stopped: Boolean): HondaRead? {
+        if (stopped) untried.removeFirstOrNull()?.let { return it }
+        val index = known.indexOfFirst { stopped || it.ecu !in HondaReads.BRAKE_ECUS }
+        return if (index < 0) null else known.removeAt(index)
+    }
+
+    /** Hay que llamarla con el resultado de cada lectura que da [next]; null es que fallo la respuesta. */
+    fun onResult(read: HondaRead, result: HondaReadResult?) {
+        when (result) {
+            is HondaReadResult.Ok -> {
+                failures.remove(read)
+                known.addLast(read)
+            }
+            is HondaReadResult.Negative, HondaReadResult.NoResponse, null -> {
+                val count = (failures[read] ?: 0) + 1
+                failures[read] = count
+                // Vuelve a la cola de las que solo se prueban con el coche parado.
+                if (count < MAX_FAILURES) untried.addLast(read)
+            }
         }
     }
 }

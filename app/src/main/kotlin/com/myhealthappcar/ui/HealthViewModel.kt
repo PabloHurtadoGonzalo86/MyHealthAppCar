@@ -17,6 +17,7 @@ import com.myhealthappcar.diag.LiveSpecs
 import com.myhealthappcar.diag.LiveTracker
 import com.myhealthappcar.diag.ObdSnapshot
 import com.myhealthappcar.obd.AdapterInfo
+import com.myhealthappcar.obd.HondaReadResult
 import com.myhealthappcar.obd.ObdClient
 import com.myhealthappcar.obd.ObdTransport
 import com.myhealthappcar.obd.PidReading
@@ -30,6 +31,7 @@ import com.myhealthappcar.telemetry.TripTelemetry
 import com.myhealthappcar.telemetry.codesData
 import com.myhealthappcar.telemetry.connectedData
 import com.myhealthappcar.telemetry.locationAccess
+import com.myhealthappcar.telemetry.hondaData
 import com.myhealthappcar.telemetry.pidData
 import com.myhealthappcar.telemetry.scanData
 import com.myhealthappcar.ui.model.AppTab
@@ -247,6 +249,9 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /** Dura todo el viaje: lo aprendido parado sigue valiendo tras una reconexion en marcha. */
+    private var honda = HondaRecorder()
+
     /** Solo lo llama `MainActivity` en builds depurables. */
     fun startSelfTest() {
         if (selfTest) return
@@ -284,6 +289,7 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
     private suspend fun runTrip() {
         val app = getApplication<Application>()
         telemetry.beginTrip(selfTest)
+        honda = HondaRecorder()
         TripService.start(app)
         try {
             keepConnected(connect = ::runSession, now = SystemClock::elapsedRealtime) {
@@ -480,10 +486,12 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
         var codesReadAt = SystemClock.elapsedRealtime()
         var cursor = 0
         var emptyCycles = 0
+        var stopped = false
         while (true) {
             currentCoroutineContext().ensureActive()
             if (_core.value.scanning) {
                 // El auto-escaneo ocupa el adaptador: no se pide nada hasta que acabe.
+                stopped = false
                 delay(POLL_DELAY_MS)
                 continue
             }
@@ -495,6 +503,13 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
             // Si el coche esta callado, solo se insiste con lo basico para saber cuanto antes si se ha ido.
             if (emptyCycles == 0) {
                 for (pid in extra.next(EXTRA_PER_CYCLE)) recordReadings(current.readAllValues(pid))
+                if (recording) {
+                    honda.next(stopped)?.let { read ->
+                        val result = current.readHonda(read)
+                        honda.onResult(read, result)
+                        if (result is HondaReadResult.Ok) telemetry.record("did", hondaData(read, result.data))
+                    }
+                }
             }
             val clock = SystemClock.elapsedRealtime()
             if (recording && voltageReadAt.let { it == null || clock - it >= VOLTAGE_EVERY_MS }) {
@@ -512,6 +527,7 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
             }
             val generation = readGeneration
             val readings = current.readPids(batch)
+            stopped = readings[LiveSpecs.PID_SPEED]?.value == 0.0
             // Si un auto-escaneo o una relectura se ha cruzado con la tanda, parte de ella puede ser de antes: se descarta.
             if (generation != readGeneration) continue
             if (readings.isEmpty()) {

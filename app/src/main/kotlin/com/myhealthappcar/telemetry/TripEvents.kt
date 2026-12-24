@@ -3,6 +3,7 @@ package com.myhealthappcar.telemetry
 import com.myhealthappcar.diag.EcuScanEntry
 import com.myhealthappcar.diag.ObdSnapshot
 import com.myhealthappcar.obd.AdapterInfo
+import com.myhealthappcar.obd.HondaRead
 import com.myhealthappcar.obd.PidReading
 
 /* Traduccion de lo que lee la app a los `data` de cada tipo de evento del contrato. */
@@ -13,6 +14,13 @@ internal fun pidHex(pid: Int): String = pid.toString(16).uppercase().padStart(2,
 internal fun pidData(reading: PidReading): Map<String, Any?> =
     linkedMapOf<String, Any?>("pid" to pidHex(reading.pid), "value" to reading.value, "unit" to reading.unit)
         .also { data -> reading.field?.let { data["field"] = it } }
+
+/** Los bytes tal cual: su significado no esta verificado en este coche. */
+internal fun hondaData(read: HondaRead, data: List<Int>): Map<String, Any?> = linkedMapOf(
+    "ecu" to pidHex(read.ecu),
+    "did" to pidHex(read.did),
+    "data" to data.joinToString("") { pidHex(it) },
+)
 
 internal fun connectedData(info: AdapterInfo, snapshot: ObdSnapshot): Map<String, Any?> = linkedMapOf(
     "state" to "connected",
