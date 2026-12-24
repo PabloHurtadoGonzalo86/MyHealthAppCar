@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="trip_channel">Registro del viaje</string>
+    <string name="trip_notification_title">Grabando el viaje</string>
+    <string name="trip_notification_text">Leyendo datos del coche, solo lectura.</string>
+    <string name="trip_paste_server">Pegar enlace del servidor</string>
+</resources>

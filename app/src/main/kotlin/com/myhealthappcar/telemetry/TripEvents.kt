@@ -1,0 +1,42 @@
+package com.myhealthappcar.telemetry
+
+import com.myhealthappcar.diag.EcuScanEntry
+import com.myhealthappcar.diag.ObdSnapshot
+import com.myhealthappcar.obd.AdapterInfo
+import com.myhealthappcar.obd.PidReading
+
+/* Traduccion de lo que lee la app a los `data` de cada tipo de evento del contrato. */
+
+internal fun pidHex(pid: Int): String = pid.toString(16).uppercase().padStart(2, '0')
+
+internal fun pidData(reading: PidReading): Map<String, Any?> =
+    linkedMapOf("pid" to pidHex(reading.pid), "value" to reading.value, "unit" to reading.unit)
+
+internal fun connectedData(info: AdapterInfo, snapshot: ObdSnapshot): Map<String, Any?> = linkedMapOf(
+    "state" to "connected",
+    "protocol" to info.protocolNumber,
+    "protocol_name" to info.protocolName,
+    "adapter" to info.elmVersion,
+    "supported_pids" to snapshot.supportedPids.map(::pidHex),
+)
+
+/** Una lista que el coche no contesto va como null, no como vacia. */
+internal fun codesData(snapshot: ObdSnapshot): Map<String, Any?> = linkedMapOf(
+    "mil" to snapshot.readiness?.milOn,
+    "count" to snapshot.readiness?.dtcCount,
+    "stored" to snapshot.stored?.map { it.code },
+    "pending" to snapshot.pending?.map { it.code },
+    "permanent" to snapshot.permanent?.map { it.code },
+)
+
+internal fun scanData(entries: List<EcuScanEntry>): Map<String, Any?> = mapOf(
+    "ecus" to entries.map { entry ->
+        linkedMapOf(
+            "request_id" to entry.info.address.requestId.toString(16).uppercase(),
+            "name" to entry.info.knownName,
+            "obd" to entry.info.respondedToObd,
+            "uds" to entry.info.respondedToUds,
+            "fault_count" to entry.udsFaultCount,
+        )
+    },
+)

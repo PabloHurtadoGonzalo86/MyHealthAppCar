@@ -153,6 +153,18 @@ public class ObdClient(private val transport: ObdTransport) {
     }
 
     /**
+     * Asks for a mode 01 [pid] without decoding it, so that a [ObdTransport] that records the conversation keeps the raw
+     * answer of the PIDs that [PidTable] has no verified formula for. Returns whether the vehicle answered it.
+     */
+    public suspend fun probePid(pid: Int): Boolean = lock.withLock {
+        require(pid in 0..0xFF) { "PID fuera de rango: $pid" }
+        ensureFunctionalDefaults()
+        val reply = request(listOf(0x01, pid))
+        reply.failIfUnusable("PID ${pid.toHex2()}")
+        reply.messages.any { it.data.size >= 2 && it.data[0] == 0x41 && it.data[1] == pid }
+    }
+
+    /**
      * Mode 01 PID 01: malfunction indicator lamp, DTC count and readiness monitors (bytes A to D), combined over all the
      * ECUs that answer (see [ReadinessDecoder.merge]).
      */

@@ -76,6 +76,11 @@ class DiagnosticsSession(private val client: ObdClient) {
         return result
     }
 
+    /** Pide [pid] solo para que quede en el registro del viaje, sin interpretarlo. */
+    suspend fun probePid(pid: Int) {
+        attempt { client.probePid(pid) }
+    }
+
     /**
      * Auto-escaneo: sondea las direcciones candidatas del protocolo CAN en uso (11 bits: rango ancho 0x700..0x7EF;
      * 29 bits: todas las 18DAxxF1 salvo F1, que es el propio equipo de diagnostico) y, a las centralitas que contestan a

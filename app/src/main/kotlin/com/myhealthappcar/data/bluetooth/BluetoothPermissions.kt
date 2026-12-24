@@ -26,6 +26,16 @@ fun requiredBluetoothPermissions(sdkInt: Int = Build.VERSION.SDK_INT): List<Stri
         listOf(Manifest.permission.ACCESS_FINE_LOCATION)
     }
 
+/**
+ * Permisos que completan el registro del viaje (ubicacion y aviso de que se esta grabando) y faltan por conceder. Son
+ * opcionales: sin ellos se conecta y se graba igual, solo que sin ubicacion o sin aviso visible.
+ */
+fun Context.missingTripPermissions(): List<String> = buildList {
+    add(Manifest.permission.ACCESS_FINE_LOCATION)
+    add(Manifest.permission.ACCESS_COARSE_LOCATION)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
+}.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+
 /** `true` si todos los permisos de [requiredBluetoothPermissions] estan concedidos. */
 fun Context.hasBluetoothPermissions(): Boolean =
     requiredBluetoothPermissions().all { permission ->
