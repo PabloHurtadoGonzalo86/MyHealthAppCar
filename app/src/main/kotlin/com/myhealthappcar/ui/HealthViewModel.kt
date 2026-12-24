@@ -376,6 +376,7 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
         var connected = false
         val failure = try {
             val info = current.connect()
+            connected = true
             val first = current.readSnapshot()
             val now = System.currentTimeMillis()
             val anythingRead = first.supportedPids.isNotEmpty() || first.hasDiagnosticAnswer
@@ -398,7 +399,6 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
                     loadingSnapshot = false,
                 )
             }
-            connected = true
             if (!start.demoMode) {
                 telemetry.record("session", connectedData(info, first))
                 first.vin?.let { telemetry.record("vehicle", mapOf("vin" to it)) }

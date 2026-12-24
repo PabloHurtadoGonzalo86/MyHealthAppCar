@@ -58,6 +58,7 @@ class TripTelemetry private constructor(context: Context) {
         scope.launch { uploadLoop() }
     }
 
+    @Synchronized
     fun beginTrip(selfTest: Boolean) {
         val store = if (selfTest) selfTestTrips else trips
         val id = UUID.randomUUID().toString()
@@ -67,6 +68,8 @@ class TripTelemetry private constructor(context: Context) {
         record("session", mapOf("state" to "started"))
     }
 
+    /** Sincronizado con [endTrip]: un dato aceptado siempre entra en la cola antes que el cierre. */
+    @Synchronized
     fun record(kind: String, data: Map<String, Any?>) {
         val store = active ?: return
         val event = TripEvent(System.currentTimeMillis(), kind, data)
@@ -75,6 +78,7 @@ class TripTelemetry private constructor(context: Context) {
         }
     }
 
+    @Synchronized
     fun endTrip() {
         val store = active ?: return
         record("session", mapOf("state" to "ended"))
@@ -91,7 +95,10 @@ class TripTelemetry private constructor(context: Context) {
         if (TelemetryEndpoint.parse(link) == null) return false
         settings.setTelemetryLink(link.trim())
         _status.update { it.copy(problem = null) }
-        wakeUploader.trySend(Unit)
+        writes.trySend {
+            trips.retryRejected()
+            wakeUploader.trySend(Unit)
+        }
         return true
     }
 
@@ -116,12 +123,15 @@ class TripTelemetry private constructor(context: Context) {
 
     /** Envia lo pendiente, del trozo mas antiguo al mas nuevo. Devuelve cuanto esperar hasta la siguiente vuelta. */
     private suspend fun uploadPending(): Long {
-        val endpoint = settings.telemetryLink()?.let(TelemetryEndpoint::parse)
+        val link = settings.telemetryLink()
+        val endpoint = link?.let(TelemetryEndpoint::parse)
         val pending = trips.pending()
         _status.update { it.copy(serverHost = endpoint?.host, pendingSegments = pending.size) }
         if (endpoint == null) return IDLE_MS
         val uploader = TelemetryUploader(settings.deviceId(), BuildConfig.VERSION_NAME)
         for ((index, file) in pending.withIndex()) {
+            // Si se acaba de pegar otro enlace, lo que queda va al servidor nuevo.
+            if (settings.telemetryLink() != link) return 0
             val segment = trips.read(file)
             if (segment == null) {
                 trips.setAside(file)

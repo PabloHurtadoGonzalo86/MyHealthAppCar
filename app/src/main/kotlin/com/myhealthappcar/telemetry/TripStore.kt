@@ -20,6 +20,8 @@ class TripStore(
     private val dir: File,
     private val maxEvents: Int = MAX_EVENTS,
     private val maxAgeMillis: Long = MAX_AGE_MS,
+    /** Con menos espacio libre que esto se deja de grabar: los viajes sin enviar no llenan el movil. */
+    private val minFreeBytes: Long = MIN_FREE_BYTES,
 ) {
     private var tripId: String? = null
     private var nextSeq = 1L
@@ -65,8 +67,8 @@ class TripStore(
         tripId = null
     }
 
-    /** Trozos cerrados, del mas antiguo al mas nuevo. */
-    fun pending(): List<File> = filesEndingWith(DONE).sortedWith(compareBy({ it.lastModified() }, { it.name }))
+    /** Trozos cerrados. El nombre lleva viaje y numeracion, asi que los de un viaje salen siempre en orden. */
+    fun pending(): List<File> = filesEndingWith(DONE).sortedBy { it.name }
 
     /** Lee un trozo. Una linea a medias (la app murio escribiendola) se descarta; null si no queda ninguna entera. */
     fun read(file: File): TripSegment? {
@@ -83,8 +85,15 @@ class TripStore(
     /** El servidor no lo admite: se conserva, pero deja de intentarse para no frenar a los demas. */
     fun setAside(file: File) = rename(file, File(dir, file.name + REJECTED))
 
+    /** Vuelve a poner en cola lo rechazado: con otro servidor (o ya corregido) puede entrar. */
+    @Synchronized
+    fun retryRejected() {
+        for (file in filesEndingWith(REJECTED)) rename(file, File(dir, file.name.removeSuffix(REJECTED)))
+    }
+
     private fun openSegment(trip: String, seq: Long, now: Long): OpenSegment {
         if (!dir.isDirectory && !dir.mkdirs()) throw IOException("No se pudo crear la carpeta de viajes.")
+        if (dir.usableSpace < minFreeBytes) throw IOException("Queda poco espacio libre.")
         val part = File(dir, trip + SEPARATOR + seq.toString().padStart(SEQ_DIGITS, '0') + PART)
         return OpenSegment(part, FileOutputStream(part, true).writer(), now)
     }
@@ -108,6 +117,7 @@ class TripStore(
     companion object {
         const val MAX_EVENTS = 500
         const val MAX_AGE_MS = 10_000L
+        const val MIN_FREE_BYTES = 500L * 1024 * 1024
         private const val PART = ".part"
         private const val DONE = ".jsonl"
         private const val REJECTED = ".rejected"
