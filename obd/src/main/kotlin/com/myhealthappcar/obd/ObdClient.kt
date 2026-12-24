@@ -158,7 +158,7 @@ public class ObdClient(private val transport: ObdTransport) {
         reply.failIfUnusable("Estado de monitores (PID 01)")
         val answers = reply.messages
             .filter { it.data.size >= 6 && it.data[0] == 0x41 && it.data[1] == 0x01 }
-            .sortedBy { it.canId }
+            .sortedBy { it.canId ?: Int.MAX_VALUE }
         if (answers.isEmpty()) throw ObdProtocolException("El vehículo no respondió al PID 01")
         ReadinessDecoder.merge(answers.map { ReadinessDecoder.decode(it.data[2], it.data[3], it.data[4], it.data[5]) })
     }
