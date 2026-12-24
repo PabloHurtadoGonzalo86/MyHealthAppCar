@@ -47,6 +47,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
 
@@ -107,8 +109,11 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
     private var rereadJob: Job? = null
     private var session: DiagnosticsSession? = null
 
-    /** Auto-escaneos empezados; sirve para descartar una tanda de datos en vivo que se haya cruzado con uno. */
-    private var scanCount = 0
+    /** Sube con cada auto-escaneo y cada relectura: descarta una tanda de datos en vivo que se haya cruzado con ellos. */
+    private var readGeneration = 0
+
+    /** Una relectura entera (leer y publicar) cada vez: una mas antigua no puede pisar a una mas nueva. */
+    private val refreshLock = Mutex()
     private var knownKinds: Map<String, AdapterKind> = emptyMap()
 
     /** Autoprueba de los builds depurables: el simulador recorre el camino del coche real, sin enviar nada. */
@@ -487,10 +492,10 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
                 delay(POLL_DELAY_MS)
                 continue
             }
-            val scansBefore = scanCount
+            val generation = readGeneration
             val readings = current.readPids(batch)
-            // Si un auto-escaneo se ha cruzado con la tanda, parte de ella puede ser de antes de el: se descarta.
-            if (scansBefore != scanCount) continue
+            // Si un auto-escaneo o una relectura se ha cruzado con la tanda, parte de ella puede ser de antes: se descarta.
+            if (generation != readGeneration) continue
             if (readings.isEmpty()) {
                 emptyCycles++
                 // Los valores que hayan caducado se quitan de la pantalla sin esperar a dar la conexion por perdida.
@@ -509,8 +514,8 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /** Relee los codigos cada cierto tiempo durante un viaje: uno que aparezca en marcha queda registrado y a la vista. */
-    private suspend fun recordFreshCodes(current: DiagnosticsSession) {
-        val fresh = current.refresh(_core.value.snapshot) ?: return
+    private suspend fun recordFreshCodes(current: DiagnosticsSession) = refreshLock.withLock {
+        val fresh = current.refresh(_core.value.snapshot) ?: return@withLock
         val now = System.currentTimeMillis()
         telemetry.record("codes", codesData(fresh))
         recordReadings(fresh.readings.values)
@@ -545,30 +550,35 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
     private suspend fun reread(current: DiagnosticsSession) {
         _core.update { it.copy(loadingSnapshot = true, rereadNotice = null) }
         try {
-            val fresh = current.refresh(_core.value.snapshot)
-            if (fresh != null) live.update(fresh.readings)
-            val now = System.currentTimeMillis()
-            _core.update {
-                if (fresh == null) {
-                    it.copy(
-                        loadingSnapshot = false,
-                        rereadNotice = NOT_REFRESHED,
-                    )
-                } else {
-                    it.copy(
-                        loadingSnapshot = false,
-                        snapshot = fresh,
-                        live = live.toUiState(),
-                        lastReadAtMillis = now,
-                        lastContactMillis = now,
-                    )
-                }
-            }
+            refreshLock.withLock { rereadAndPublish(current) }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
             endBrokenSession(current, userMessage(e))
+        }
+    }
+
+    private suspend fun rereadAndPublish(current: DiagnosticsSession) {
+        val fresh = current.refresh(_core.value.snapshot)
+        readGeneration++
+        if (fresh != null) live.update(fresh.readings)
+        val now = System.currentTimeMillis()
+        _core.update {
+            if (fresh == null) {
+                it.copy(
+                    loadingSnapshot = false,
+                    rereadNotice = NOT_REFRESHED,
+                )
+            } else {
+                it.copy(
+                    loadingSnapshot = false,
+                    snapshot = fresh,
+                    live = live.toUiState(),
+                    lastReadAtMillis = now,
+                    lastContactMillis = now,
+                )
+            }
         }
     }
 
@@ -604,7 +614,7 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
         if (scanJob?.isActive == true) return
         // El auto-escaneo lo relee todo: una relectura a medias sobra y se quedaria esperando hasta que acabase.
         rereadJob?.cancel()
-        scanCount++
+        readGeneration++
         // Antes de lanzar la corrutina: llamada desde otra, empieza mas tarde y el bucle en vivo ya debe estar en pausa.
         _core.update {
             it.copy(
