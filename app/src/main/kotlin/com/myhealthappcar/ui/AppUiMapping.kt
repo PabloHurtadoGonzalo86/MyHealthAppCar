@@ -3,6 +3,7 @@ package com.myhealthappcar.ui
 import com.myhealthappcar.data.bluetooth.AdapterCandidate
 import com.myhealthappcar.data.bluetooth.AdapterKind
 import com.myhealthappcar.diag.UiMapper
+import com.myhealthappcar.telemetry.LocationAccess
 import com.myhealthappcar.telemetry.TelemetryStatus
 import com.myhealthappcar.ui.model.AdapterRow
 import com.myhealthappcar.ui.model.AdapterTransport
@@ -69,7 +70,7 @@ fun AppCore.conexionState(
         val lastContact = lastContactMillis?.let { UiMapper.whenText(it, nowMillis, zone) }
         add(ConnectionDetail("Último contacto", lastContact ?: NO_VALUE))
         error?.let { add(ConnectionDetail("Último error", it)) }
-        if (!demoMode) addAll(tripDetails(telemetry, serverLinkRejected, nowMillis, zone))
+        if (!demoMode) addAll(tripDetails(telemetry, locationAccess, serverLinkRejected, nowMillis, zone))
     }
     return ConexionUiState(
         topBar = topBarState(),
@@ -81,11 +82,13 @@ fun AppCore.conexionState(
         details = details,
         canConnect = connection != ConnectionStatus.DESCONECTADO || demoMode || selectedAddress != null,
         serverSetup = !demoMode,
+        locationBlocked = !demoMode && locationAccess != LocationAccess.PRECISE,
     )
 }
 
 private fun tripDetails(
     telemetry: TelemetryStatus,
+    location: LocationAccess,
     linkRejected: Boolean,
     nowMillis: Long,
     zone: ZoneId,
@@ -96,6 +99,15 @@ private fun tripDetails(
         else -> NO_VALUE
     }
     add(ConnectionDetail("Viaje", state))
+    val position = when {
+        location == LocationAccess.NO_PERMISSION -> "Sin permiso: no se graba"
+        location == LocationAccess.TURNED_OFF -> "Apagada en el móvil"
+        location == LocationAccess.APPROXIMATE -> "Solo aproximada"
+        telemetry.locations > 0 -> "${telemetry.locations} puntos"
+        telemetry.recording -> "Buscando señal…"
+        else -> "Lista"
+    }
+    add(ConnectionDetail("Ubicación", position))
     val server = when {
         linkRejected -> "El enlace pegado no es válido"
         telemetry.serverHost == null -> "Sin configurar"

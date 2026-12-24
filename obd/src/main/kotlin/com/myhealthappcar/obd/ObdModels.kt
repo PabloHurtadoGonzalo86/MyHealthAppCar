@@ -87,12 +87,16 @@ public data class Dtc(
         }
 }
 
-/** A decoded live-data value. [name] is a Spanish label. */
+/**
+ * A decoded live-data value. [name] is a Spanish label. [field] tells apart the values of a PID that carries several
+ * (voltage and trim of an oxygen sensor, say); null when the PID has a single value.
+ */
 public data class PidReading(
     public val pid: Int,
     public val name: String,
     public val value: Double,
     public val unit: String,
+    public val field: String? = null,
 )
 
 /**

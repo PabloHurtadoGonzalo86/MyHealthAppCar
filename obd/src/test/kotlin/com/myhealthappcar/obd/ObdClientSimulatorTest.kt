@@ -115,6 +115,26 @@ class ObdClientSimulatorTest(private val addressing: SimulatedAddressing) {
     }
 
     @Test
+    fun aPidWithoutFormulaIsAskedButGivesNoValues() = runTest {
+        val client = client()
+        assertEquals(emptyList<PidReading>(), client.readAllValues(0x01))
+        assertEquals(listOf(0x0B), client.readAllValues(0x0B).map { it.pid })
+    }
+
+    @Test
+    fun theAdapterMeasuresTheVoltageOfTheConnector() = runTest {
+        assertEquals(12.4, client().adapterVoltage()!!, 1e-9)
+    }
+
+    @Test
+    fun vehicleInfoIsLimitedToWhatTheCarDeclares() = runTest {
+        val client = client()
+        assertEquals(setOf(0x02), client.supportedVehicleInfo())
+        assertTrue(client.probeVehicleInfo(0x02))
+        assertFalse(client.probeVehicleInfo(0x04))
+    }
+
+    @Test
     fun readinessOfTheHealthyCar() = runTest {
         val status = client().readiness()
         assertFalse(status.milOn)

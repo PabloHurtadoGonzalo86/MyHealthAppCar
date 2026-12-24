@@ -163,7 +163,7 @@ class HealthModelTest {
 
     @Test
     fun anEcuWhoseCodesCouldNotBeReadIsNotAllInOrder() {
-        assertEquals("Todo en orden", HealthModel.score(clean, listOf(scanned(0))).label)
+        assertEquals("Sin fallos en lo leído", HealthModel.score(clean, listOf(scanned(0))).label)
         assertEquals("Sin códigos almacenados", HealthModel.score(clean, listOf(scanned(0), scanned(null))).label)
     }
 
@@ -195,7 +195,7 @@ class HealthModelTest {
 
     @Test
     fun withoutThePendingListItIsNotAllInOrder() {
-        assertEquals("Todo en orden", HealthModel.score(clean).label)
+        assertEquals("Sin fallos en lo leído", HealthModel.score(clean).label)
         assertEquals("Sin códigos almacenados", HealthModel.score(clean.copy(pending = null)).label)
     }
 

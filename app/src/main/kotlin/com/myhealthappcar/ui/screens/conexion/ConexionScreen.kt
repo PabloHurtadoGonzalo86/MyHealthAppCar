@@ -124,6 +124,7 @@ fun ConexionScreen(
     onConnectToggle: () -> Unit,
     onGrantPermission: () -> Unit,
     onPasteServer: () -> Unit,
+    onFixLocation: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Box(
@@ -179,6 +180,13 @@ fun ConexionScreen(
                         height = 48.dp,
                         fontSize = 14f,
                         enabled = state.status == ConnectionStatus.DESCONECTADO && state.canConnect,
+                    )
+                }
+                if (state.locationBlocked) {
+                    OutlineButton(
+                        text = stringResource(R.string.trip_fix_location),
+                        icon = null,
+                        onClick = onFixLocation,
                     )
                 }
                 if (state.serverSetup) {
@@ -929,6 +937,7 @@ private fun ConexionScreenPreview() {
             onConnectToggle = {},
             onGrantPermission = {},
             onPasteServer = {},
+            onFixLocation = {},
         )
     }
 }
@@ -947,6 +956,7 @@ private fun ConexionScreenDisconnectedPreview() {
             onConnectToggle = {},
             onGrantPermission = {},
             onPasteServer = {},
+            onFixLocation = {},
         )
     }
 }

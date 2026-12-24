@@ -9,8 +9,10 @@ import com.myhealthappcar.obd.PidReading
 
 internal fun pidHex(pid: Int): String = pid.toString(16).uppercase().padStart(2, '0')
 
+/** Un PID con varios valores da un evento por valor, distinguidos por `field`. */
 internal fun pidData(reading: PidReading): Map<String, Any?> =
-    linkedMapOf("pid" to pidHex(reading.pid), "value" to reading.value, "unit" to reading.unit)
+    linkedMapOf<String, Any?>("pid" to pidHex(reading.pid), "value" to reading.value, "unit" to reading.unit)
+        .also { data -> reading.field?.let { data["field"] = it } }
 
 internal fun connectedData(info: AdapterInfo, snapshot: ObdSnapshot): Map<String, Any?> = linkedMapOf(
     "state" to "connected",

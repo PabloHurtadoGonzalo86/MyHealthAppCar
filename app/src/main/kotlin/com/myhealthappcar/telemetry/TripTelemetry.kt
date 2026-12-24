@@ -24,6 +24,8 @@ data class TelemetryStatus(
     val recording: Boolean = false,
     /** Datos guardados en el viaje en curso o en el ultimo. */
     val events: Long = 0,
+    /** Cuantos de ellos son posiciones. */
+    val locations: Long = 0,
     val pendingSegments: Int = 0,
     val serverHost: String? = null,
     val lastUploadMillis: Long? = null,
@@ -63,7 +65,7 @@ class TripTelemetry private constructor(context: Context) {
         val store = if (selfTest) selfTestTrips else trips
         val id = UUID.randomUUID().toString()
         active = store
-        _status.update { it.copy(recording = true, events = 0, problem = null) }
+        _status.update { it.copy(recording = true, events = 0, locations = 0, problem = null) }
         writes.trySend { store.begin(id) }
         record("session", mapOf("state" to "started"))
     }
@@ -74,7 +76,10 @@ class TripTelemetry private constructor(context: Context) {
         val store = active ?: return
         val event = TripEvent(System.currentTimeMillis(), kind, data)
         writes.trySend {
-            store.append(event)?.let { count -> _status.update { it.copy(events = count) } }
+            store.append(event)?.let { count ->
+                val located = if (kind == "location") 1 else 0
+                _status.update { it.copy(events = count, locations = it.locations + located) }
+            }
         }
     }
 

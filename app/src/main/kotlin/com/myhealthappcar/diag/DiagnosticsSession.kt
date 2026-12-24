@@ -93,9 +93,20 @@ class DiagnosticsSession(private val client: ObdClient) {
         return result
     }
 
-    /** Pide [pid] solo para que quede en el registro del viaje, sin interpretarlo. */
-    suspend fun probePid(pid: Int) {
-        attempt { client.probePid(pid) }
+    /** Todos los valores de [pid] que se saben traducir; la respuesta en bruto queda en el registro del viaje. */
+    suspend fun readAllValues(pid: Int): List<PidReading> = attempt { client.readAllValues(pid) }.orEmpty()
+
+    /** Tension que mide el adaptador en la toma OBD; no pregunta nada al coche. */
+    suspend fun adapterVoltage(): Double? = attempt { client.adapterVoltage() }
+
+    /**
+     * Pide toda la informacion del vehiculo (servicio 09) que declara: calibraciones, contadores de monitores... Solo para
+     * que quede en el registro del viaje; el VIN ya lo lee [readSnapshot].
+     */
+    suspend fun probeVehicleInfo() {
+        for (type in attempt { client.supportedVehicleInfo() }.orEmpty()) {
+            if (type != VIN_INFO_TYPE) attempt { client.probeVehicleInfo(type) }
+        }
     }
 
     /**
@@ -137,5 +148,6 @@ class DiagnosticsSession(private val client: ObdClient) {
     private companion object {
         /** Parte del progreso total que ocupa el sondeo de identificadores (el resto, la lectura de codigos UDS). */
         const val PROBE_SHARE = 90
+        const val VIN_INFO_TYPE = 0x02
     }
 }

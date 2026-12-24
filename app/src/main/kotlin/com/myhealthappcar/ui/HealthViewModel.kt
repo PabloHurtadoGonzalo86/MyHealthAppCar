@@ -23,11 +23,13 @@ import com.myhealthappcar.obd.PidReading
 import com.myhealthappcar.obd.SimulatedAddressing
 import com.myhealthappcar.obd.SimulatedElmTransport
 import com.myhealthappcar.obd.SimulatedScenario
+import com.myhealthappcar.telemetry.LocationAccess
 import com.myhealthappcar.telemetry.RecordingTransport
 import com.myhealthappcar.telemetry.TripService
 import com.myhealthappcar.telemetry.TripTelemetry
 import com.myhealthappcar.telemetry.codesData
 import com.myhealthappcar.telemetry.connectedData
+import com.myhealthappcar.telemetry.locationAccess
 import com.myhealthappcar.telemetry.pidData
 import com.myhealthappcar.telemetry.scanData
 import com.myhealthappcar.ui.model.AppTab
@@ -86,6 +88,7 @@ data class AppCore(
     val tab: AppTab = AppTab.RESUMEN,
     /** El ultimo enlace de servidor pegado no era valido. */
     val serverLinkRejected: Boolean = false,
+    val locationAccess: LocationAccess = LocationAccess.NO_PERMISSION,
 )
 
 /**
@@ -99,7 +102,12 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
     private val telemetry = TripTelemetry.get(application)
     val telemetryStatus = telemetry.status
 
-    private val _core = MutableStateFlow(AppCore(permissionGranted = application.hasBluetoothPermissions()))
+    private val _core = MutableStateFlow(
+        AppCore(
+            permissionGranted = application.hasBluetoothPermissions(),
+            locationAccess = application.locationAccess(),
+        ),
+    )
     val core: StateFlow<AppCore> = _core.asStateFlow()
 
     private var sessionJob: Job? = null
@@ -139,8 +147,12 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
     fun selectDtcKind(kind: DtcListKind) = _core.update { it.copy(dtcKind = kind) }
 
     fun refreshPermission() {
-        val granted = getApplication<Application>().hasBluetoothPermissions()
-        _core.update { it.copy(permissionGranted = granted) }
+        val app = getApplication<Application>()
+        val granted = app.hasBluetoothPermissions()
+        val location = app.locationAccess()
+        _core.update { it.copy(permissionGranted = granted, locationAccess = location) }
+        // Con un viaje en marcha, el servicio empieza a grabar la ubicacion en cuanto se concede.
+        if (telemetry.status.value.recording) TripService.start(app)
     }
 
     fun setDemoMode(enabled: Boolean) {
@@ -413,6 +425,7 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
                 first.vin?.let { telemetry.record("vehicle", mapOf("vin" to it)) }
                 telemetry.record("codes", codesData(first))
                 recordReadings(first.readings.values)
+                current.probeVehicleInfo()
             }
             rememberAdapter(start)
             if (start.demoMode) startScan(showTab = false)
@@ -461,9 +474,9 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
         val slow = LiveSpecs.all.map { it.pid }.filter { it in supported && it !in LiveSpecs.fast }
         val fast = LiveSpecs.fast.filter { it in supported }
         val recording = !_core.value.demoMode
-        // El resto de lo que declara el coche no se ve en pantalla, pero se pide de uno en uno para el registro.
-        val extra = if (recording) recordOnlyPids(supported) else emptyList()
-        var extraCursor = 0
+        // El resto de lo que declara el coche no se ve en pantalla, pero se pide poco a poco para el registro.
+        val extra = RecordOnlyPids(if (recording) supported else emptySet())
+        var voltageReadAt: Long? = null
         var codesReadAt = SystemClock.elapsedRealtime()
         var cursor = 0
         var emptyCycles = 0
@@ -479,9 +492,14 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
                 batch += slow[cursor % slow.size]
                 cursor++
             }
-            if (extra.isNotEmpty()) {
-                current.probePid(extra[extraCursor % extra.size])
-                extraCursor++
+            // Si el coche esta callado, solo se insiste con lo basico para saber cuanto antes si se ha ido.
+            if (emptyCycles == 0) {
+                for (pid in extra.next(EXTRA_PER_CYCLE)) recordReadings(current.readAllValues(pid))
+            }
+            val clock = SystemClock.elapsedRealtime()
+            if (recording && voltageReadAt.let { it == null || clock - it >= VOLTAGE_EVERY_MS }) {
+                voltageReadAt = clock
+                current.adapterVoltage()?.let { telemetry.record("adapter", mapOf("voltage" to it)) }
             }
             if (recording && SystemClock.elapsedRealtime() - codesReadAt >= CODES_EVERY_MS) {
                 codesReadAt = SystemClock.elapsedRealtime()
@@ -509,7 +527,7 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
                 if (recording) recordReadings(readings.values)
                 _core.update { it.copy(live = live.toUiState(), lastContactMillis = System.currentTimeMillis()) }
             }
-            delay(POLL_DELAY_MS)
+            delay(if (recording && emptyCycles == 0) RECORD_DELAY_MS else POLL_DELAY_MS)
         }
     }
 
@@ -690,6 +708,11 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
         const val POLL_DELAY_MS = 400L
         const val SLOW_PER_CYCLE = 2
         const val MAX_EMPTY_CYCLES = 8
+
+        // Durante un viaje se pregunta casi sin pausa: cuantas mas muestras, mejor queda el registro.
+        const val RECORD_DELAY_MS = 50L
+        const val EXTRA_PER_CYCLE = 2
+        const val VOLTAGE_EVERY_MS = 10_000L
         const val CODES_EVERY_MS = 300_000L
     }
 }

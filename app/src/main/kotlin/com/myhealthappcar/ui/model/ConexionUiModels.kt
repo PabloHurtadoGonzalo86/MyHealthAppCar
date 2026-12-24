@@ -50,6 +50,7 @@ data class ConnectionDetail(
  * - [adapters]: adaptadores encontrados; lista vacía = estado vacío «No se han encontrado adaptadores».
  * - [status]: conexión actual; decide el color del punto/estado y qué botón (Conectar/Desconectar) responde.
  * - [details]: filas de «Estado de la conexión».
+ * - [locationBlocked]: los viajes se grabarian sin ubicacion precisa; muestra el boton para arreglarlo.
  * - [serverSetup]: muestra el boton para pegar el enlace del servidor de viajes (solo con el coche real).
  * - [canConnect]: hay un adaptador seleccionado y se puede pulsar «Conectar».
  */
@@ -64,4 +65,5 @@ data class ConexionUiState(
     val details: List<ConnectionDetail>,
     val canConnect: Boolean,
     val serverSetup: Boolean = false,
+    val locationBlocked: Boolean = false,
 )

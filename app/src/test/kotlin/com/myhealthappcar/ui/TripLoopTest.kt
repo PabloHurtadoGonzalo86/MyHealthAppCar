@@ -1,5 +1,6 @@
 package com.myhealthappcar.ui
 
+import com.myhealthappcar.telemetry.LocationAccess
 import com.myhealthappcar.telemetry.TelemetryStatus
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -44,7 +45,34 @@ class TripLoopTest {
 
     @Test
     fun `solo se piden de mas los PIDs declarados que no se ven`() {
-        assertEquals(listOf(0x01, 0x1F, 0x33), recordOnlyPids(setOf(0x00, 0x20, 0x40, 0x0C, 0x33, 0x1F, 0x01)))
+        val extra = RecordOnlyPids(setOf(0x00, 0x20, 0x40, 0x0C, 0x33, 0x1F, 0x01))
+        assertEquals(listOf(0x01, 0x1F), extra.next(2))
+        assertEquals(listOf(0x33, 0x01), extra.next(2))
+        assertEquals(emptyList<Int>(), RecordOnlyPids(emptySet()).next(2))
+    }
+
+    @Test
+    fun `lo que mas cambia sale en cada ronda y lo fijo una sola vez`() {
+        val extra = RecordOnlyPids(setOf(0x9A, 0x49, 0x1C, 0x33))
+        assertEquals(listOf(0x49, 0x1C), extra.next(1))
+        assertEquals(listOf(0x9A, 0x33), extra.next(1))
+        assertEquals(listOf(0x49, 0x33), extra.next(1))
+    }
+
+    @Test
+    fun `la fila de ubicacion dice por que no se graba`() {
+        fun state(access: LocationAccess, status: TelemetryStatus = TelemetryStatus()) =
+            AppCore(demoMode = false, locationAccess = access).conexionState(0, telemetry = status)
+        fun row(access: LocationAccess, status: TelemetryStatus = TelemetryStatus()) =
+            state(access, status).details.single { it.label == "Ubicación" }.value
+        assertEquals("Sin permiso: no se graba", row(LocationAccess.NO_PERMISSION))
+        assertEquals("Apagada en el móvil", row(LocationAccess.TURNED_OFF))
+        assertEquals("Solo aproximada", row(LocationAccess.APPROXIMATE))
+        assertEquals("Lista", row(LocationAccess.PRECISE))
+        assertEquals("Buscando señal…", row(LocationAccess.PRECISE, TelemetryStatus(recording = true)))
+        assertEquals("7 puntos", row(LocationAccess.PRECISE, TelemetryStatus(recording = true, locations = 7)))
+        assertTrue(state(LocationAccess.NO_PERMISSION).locationBlocked)
+        assertFalse(state(LocationAccess.PRECISE).locationBlocked)
     }
 
     @Test
