@@ -21,9 +21,18 @@ data class ObdSnapshot(
     val permanent: List<Dtc>? = null,
     val vin: String? = null,
 ) {
-    /** Hay algun dato de diagnostico (codigos o estado de monitores) sobre el que calcular salud. */
+    /**
+     * Hay datos sobre los que calcular salud: la lista de almacenados o, sin ella, algun problema leido por otra via (MIL
+     * encendido, numero de codigos del PID 01, codigo pendiente o permanente). Sin la lista de almacenados, no haber
+     * visto ningun problema no prueba que el coche este bien.
+     */
     val hasDiagnosticData: Boolean
-        get() = stored != null || pending != null || permanent != null || readiness != null
+        get() = stored != null || readiness?.let { it.milOn || it.dtcCount > 0 } == true ||
+            !pending.isNullOrEmpty() || !permanent.isNullOrEmpty()
+
+    /** Alguna de las cuatro lecturas de diagnostico contesto, aunque fuera con una lista vacia. */
+    val hasDiagnosticAnswer: Boolean
+        get() = readiness != null || stored != null || pending != null || permanent != null
 }
 
 /** Resultado de la puntuacion orientativa. [score] es null cuando no hay datos que puntuar. */
@@ -38,6 +47,8 @@ data class ScoreResult(val score: Int?, val level: HealthLevel, val label: Strin
  *  - 10  por cada codigo almacenado (servicio 03), maximo 40
  *  -  4  por cada codigo pendiente (servicio 07) que no este ya almacenado, maximo 12
  *  - 10  por cada codigo permanente (servicio 0A) que no este ya almacenado, maximo 20
+ *  - 10  por cada centralita con fallos en el auto-escaneo (UDS), maximo 30, solo si lo anterior no resta nada: asi un
+ *        mismo fallo no cuenta dos veces
  * ```
  *
  * Nivel: FALLO si la puntuacion es menor de 60; ATENCION si hay cualquier codigo almacenado/permanente, MIL
@@ -45,6 +56,11 @@ data class ScoreResult(val score: Int?, val level: HealthLevel, val label: Strin
  * (P04xx emisiones, P07xx-P09xx transmision, P0Axx propulsion hibrida; resto de P = motor), C = chasis (frenos/ABS)
  * y B = carroceria (airbags/SRS). Un sistema sin ningun dato real se muestra "sin datos": nunca se da por sano
  * algo que no se ha podido verificar.
+ *
+ * Motor, Transmision, Emisiones y Bateria hibrida solo pueden salir en OK si el coche contesto a la lista de codigos
+ * almacenados (servicio 03); sin ella quedan "sin datos", mostrando aun el valor medido (°C, %) si lo hay. La
+ * puntuacion solo se calcula cuando [ObdSnapshot.hasDiagnosticData] o el auto-escaneo encontro fallos. "Todo en orden"
+ * exige ademas que contestara la lista de pendientes y que el auto-escaneo no dejara centralitas con codigos sin leer.
  */
 object HealthModel {
     private const val MIL_PENALTY = 25
@@ -54,6 +70,8 @@ object HealthModel {
     private const val PENDING_CAP = 12
     private const val PERMANENT_PENALTY = 10
     private const val PERMANENT_CAP = 20
+    private const val SCANNED_ECU_PENALTY = 10
+    private const val SCANNED_ECU_CAP = 30
     private const val FAILURE_BELOW = 60
 
     private const val PID_COOLANT = 0x05
@@ -80,8 +98,10 @@ object HealthModel {
         }
     }
 
-    fun score(snapshot: ObdSnapshot): ScoreResult {
-        if (!snapshot.hasDiagnosticData) return ScoreResult(null, HealthLevel.SIN_DATOS, "Sin datos")
+    /** [scanEntries]: resultado del ultimo auto-escaneo, si lo hay. */
+    fun score(snapshot: ObdSnapshot, scanEntries: List<EcuScanEntry>? = null): ScoreResult {
+        val faultyEcus = scanEntries.orEmpty().count { (it.udsFaultCount ?: 0) > 0 }
+        if (!snapshot.hasDiagnosticData && faultyEcus == 0) return ScoreResult(null, HealthLevel.SIN_DATOS, "Sin datos")
         val stored = snapshot.stored.orEmpty()
         val storedCodes = stored.mapTo(HashSet()) { it.code }
         val storedCount = if (snapshot.stored == null) snapshot.readiness?.dtcCount ?: 0 else stored.size
@@ -94,16 +114,19 @@ object HealthModel {
         score -= minOf(storedCount * STORED_PENALTY, STORED_CAP)
         score -= minOf(pendingCount * PENDING_PENALTY, PENDING_CAP)
         score -= minOf(permanentCount * PERMANENT_PENALTY, PERMANENT_CAP)
+        val onlyScannedFaults = score == 100 && faultyEcus > 0
+        if (onlyScannedFaults) score -= minOf(faultyEcus * SCANNED_ECU_PENALTY, SCANNED_ECU_CAP)
         score = score.coerceAtLeast(0)
 
         val level = when {
             score < FAILURE_BELOW -> HealthLevel.FALLO
-            milOn || storedCount > 0 || permanentCount > 0 || pendingCount > 0 -> HealthLevel.ATENCION
+            score < 100 -> HealthLevel.ATENCION
             else -> HealthLevel.OK
         }
+        val unread = scanEntries.orEmpty().any { it.codesUnread }
         val label = when (level) {
-            HealthLevel.OK -> "Todo en orden"
-            HealthLevel.ATENCION -> "Requiere atención"
+            HealthLevel.OK -> if (snapshot.pending != null && !unread) "Todo en orden" else "Sin códigos almacenados"
+            HealthLevel.ATENCION -> if (onlyScannedFaults) "Fallos en el auto-escaneo" else "Requiere atención"
             HealthLevel.FALLO -> "Fallos detectados"
             HealthLevel.SIN_DATOS -> "Sin datos"
         }
@@ -114,7 +137,7 @@ object HealthModel {
     fun systems(snapshot: ObdSnapshot): List<SystemCard> = listOf(
         batteryCard(snapshot),
         engineCard(snapshot),
-        codeCard(SystemId.TRANSMISION, "Transmisión eCVT", snapshot, observed = snapshot.hasDiagnosticData),
+        codeCard(SystemId.TRANSMISION, "Transmisión eCVT", snapshot, observed = snapshot.stored != null),
         codeCard(SystemId.FRENOS_ABS, "Frenos y ABS", snapshot, observed = false),
         codeCard(SystemId.AIRBAGS_SRS, "Airbags SRS", snapshot, observed = false),
         emissionsCard(snapshot),
@@ -148,8 +171,12 @@ object HealthModel {
         val codes = codeCard(SystemId.BATERIA_HIBRIDA, title, snapshot, observed = false)
         if (codes.level == HealthLevel.FALLO || codes.level == HealthLevel.ATENCION) return codes
         val remaining = snapshot.readings[PID_HYBRID_BATTERY] ?: return codes
-        return SystemCard(SystemId.BATERIA_HIBRIDA, title, HealthLevel.OK, "${remaining.value.toInt()} %")
+        return SystemCard(SystemId.BATERIA_HIBRIDA, title, levelWithoutFaults(snapshot), "${remaining.value.toInt()} %")
     }
+
+    /** Sin fallos conocidos solo se puede decir OK si el coche contesto a la lista de codigos almacenados. */
+    private fun levelWithoutFaults(snapshot: ObdSnapshot): HealthLevel =
+        if (snapshot.stored != null) HealthLevel.OK else HealthLevel.SIN_DATOS
 
     private fun engineCard(snapshot: ObdSnapshot): SystemCard {
         val title = "Motor 1.5"
@@ -157,16 +184,19 @@ object HealthModel {
         if (codes.level == HealthLevel.FALLO || codes.level == HealthLevel.ATENCION) return codes
         val coolant = snapshot.readings[PID_COOLANT]
         return when {
-            coolant != null -> SystemCard(SystemId.MOTOR, title, HealthLevel.OK, "${coolant.value.toInt()} °C")
-            snapshot.hasDiagnosticData -> SystemCard(SystemId.MOTOR, title, HealthLevel.OK, faultsText(0))
+            coolant != null ->
+                SystemCard(SystemId.MOTOR, title, levelWithoutFaults(snapshot), "${coolant.value.toInt()} °C")
+            snapshot.stored != null -> SystemCard(SystemId.MOTOR, title, HealthLevel.OK, faultsText(0))
             else -> codes
         }
     }
 
     private fun emissionsCard(snapshot: ObdSnapshot): SystemCard {
         val title = "Emisiones"
-        val codes = codeCard(SystemId.EMISIONES, title, snapshot, observed = snapshot.hasDiagnosticData)
-        if (codes.level == HealthLevel.OK && snapshot.readiness?.milOn == true) {
+        val codes = codeCard(SystemId.EMISIONES, title, snapshot, observed = snapshot.stored != null)
+        // El testigo MIL encendido es un dato leido: se muestra aunque la lista de almacenados no haya contestado.
+        val withoutCodes = codes.level == HealthLevel.OK || codes.level == HealthLevel.SIN_DATOS
+        if (withoutCodes && snapshot.readiness?.milOn == true) {
             return SystemCard(SystemId.EMISIONES, title, HealthLevel.ATENCION, "MIL encendido")
         }
         return codes

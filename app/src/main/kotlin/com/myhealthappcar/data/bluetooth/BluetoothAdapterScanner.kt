@@ -75,12 +75,12 @@ class BluetoothAdapterScanner(context: Context) {
      * @throws SecurityException si falta el permiso `BLUETOOTH_CONNECT` (API 31+).
      */
     fun bondedClassicDevices(): List<AdapterCandidate> {
-        if (!appContext.hasBluetoothConnectPermission()) throw SecurityException(CONNECT_MESSAGE)
+        if (!appContext.hasBluetoothConnectPermission()) throw SecurityException(BluetoothMessages.PERMISSION)
         val bluetooth = adapter?.takeIf { it.isEnabled } ?: return emptyList()
         val bonded: Set<BluetoothDevice> = try {
             bluetooth.bondedDevices.orEmpty()
         } catch (e: SecurityException) {
-            throw SecurityException(CONNECT_MESSAGE, e)
+            throw SecurityException(BluetoothMessages.PERMISSION, e)
         }
         return bonded
             .mapNotNull { classicCandidateOrNull(it) }
@@ -100,12 +100,12 @@ class BluetoothAdapterScanner(context: Context) {
      */
     fun scanBle(durationMs: Long = DEFAULT_SCAN_DURATION_MS): Flow<List<AdapterCandidate>> = callbackFlow {
         if (!appContext.hasBluetoothPermissions()) {
-            close(SecurityException("Faltan permisos Bluetooth para escanear: ${requiredBluetoothPermissions()}"))
+            close(SecurityException(BluetoothMessages.PERMISSION))
             return@callbackFlow
         }
         val scanner = adapter?.takeIf { it.isEnabled }?.bluetoothLeScanner
         if (scanner == null) {
-            close(IllegalStateException("Bluetooth apagado o sin soporte BLE"))
+            close(IllegalStateException(BluetoothMessages.SCAN_UNAVAILABLE))
             return@callbackFlow
         }
 
@@ -120,7 +120,8 @@ class BluetoothAdapterScanner(context: Context) {
             }
 
             override fun onScanFailed(errorCode: Int) {
-                close(IllegalStateException("El escaneo BLE fallo (codigo $errorCode)"))
+                val detail = IllegalStateException("onScanFailed: codigo $errorCode")
+                close(IllegalStateException(BluetoothMessages.SCAN_FAILED, detail))
             }
 
             private fun publish(results: List<ScanResult>) {
@@ -134,7 +135,7 @@ class BluetoothAdapterScanner(context: Context) {
                         if (changed) found.values.sortedWith(CANDIDATE_ORDER) else null
                     }
                 } catch (e: SecurityException) {
-                    close(SecurityException(CONNECT_MESSAGE, e))
+                    close(SecurityException(BluetoothMessages.PERMISSION, e))
                     return
                 }
                 if (snapshot != null) trySend(snapshot)
@@ -144,7 +145,11 @@ class BluetoothAdapterScanner(context: Context) {
         try {
             scanner.startScan(null, ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), callback)
         } catch (e: SecurityException) {
-            close(SecurityException("Falta el permiso BLUETOOTH_SCAN para escanear", e))
+            close(SecurityException(BluetoothMessages.PERMISSION, e))
+            return@callbackFlow
+        } catch (e: IllegalStateException) {
+            // Bluetooth apagado entre la comprobacion y la llamada: el texto del sistema no llega al usuario.
+            close(IllegalStateException(BluetoothMessages.SCAN_FAILED, e))
             return@callbackFlow
         }
         debug("escaneo BLE iniciado ($durationMs ms)")
@@ -159,6 +164,8 @@ class BluetoothAdapterScanner(context: Context) {
                 scanner.stopScan(callback)
             } catch (e: SecurityException) {
                 debug("stopScan sin permiso: ${e.message}")
+            } catch (e: IllegalStateException) {
+                debug("stopScan con el Bluetooth apagado: ${e.message}")
             }
             debug("escaneo BLE detenido")
         }
@@ -176,7 +183,7 @@ class BluetoothAdapterScanner(context: Context) {
                 likelyObd = isLikelyObdName(name),
             )
         } catch (e: SecurityException) {
-            throw SecurityException(CONNECT_MESSAGE, e)
+            throw SecurityException(BluetoothMessages.PERMISSION, e)
         }
     }
 
@@ -199,7 +206,7 @@ class BluetoothAdapterScanner(context: Context) {
                 likelyObd = isLikelyObdName(name),
             )
         } catch (e: SecurityException) {
-            throw SecurityException(CONNECT_MESSAGE, e)
+            throw SecurityException(BluetoothMessages.PERMISSION, e)
         }
     }
 }
@@ -207,9 +214,6 @@ class BluetoothAdapterScanner(context: Context) {
 private const val TAG = "BtAdapterScanner"
 
 private const val DEFAULT_SCAN_DURATION_MS = 8_000L
-
-private const val CONNECT_MESSAGE =
-    "Falta el permiso BLUETOOTH_CONNECT; concedelo antes de listar adaptadores"
 
 /** Probables OBD primero, luego los que tienen nombre, luego por nombre y direccion. */
 private val CANDIDATE_ORDER: Comparator<AdapterCandidate> =

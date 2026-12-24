@@ -65,5 +65,5 @@ internal class ResponseInbox(private val accumulator: PromptAccumulator = Prompt
      */
     suspend fun await(timeoutMs: Long): String =
         withTimeoutOrNull(timeoutMs) { responses.receive() }
-            ?: throw ObdTimeoutException("Sin respuesta del adaptador tras $timeoutMs ms")
+            ?: throw ObdTimeoutException(BluetoothMessages.NO_RESPONSE)
 }

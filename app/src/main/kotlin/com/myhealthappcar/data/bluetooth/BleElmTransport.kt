@@ -119,7 +119,7 @@ class BleElmTransport(context: Context, private val deviceAddress: String) : Obd
     }
 
     private fun requireSession(): GattSession =
-        session.get() ?: throw IOException("Transporte BLE no abierto o ya cerrado")
+        session.get() ?: throw IOException(BluetoothMessages.LINK_LOST)
 }
 
 private const val TAG = "BleElmTransport"
@@ -140,9 +140,6 @@ private const val DISCONNECT_WAIT_MS = 1_500L
 private const val MAX_BUSY_RETRIES = 5
 private const val BUSY_RETRY_DELAY_MS = 40L
 
-private const val PERMISSION_MESSAGE =
-    "Falta el permiso BLUETOOTH_CONNECT; concedelo antes de usar el adaptador BLE"
-
 /** UUID del Client Characteristic Configuration Descriptor (CCCD). */
 private val CCCD_UUID: UUID = bluetoothUuid(0x2902)
 
@@ -156,7 +153,7 @@ private fun debug(msg: String) {
 }
 
 private fun permissionLost(cause: SecurityException): SecurityException =
-    SecurityException(PERMISSION_MESSAGE, cause)
+    SecurityException(BluetoothMessages.PERMISSION, cause)
 
 /** Operaciones GATT que esperan un callback. */
 private enum class OpKind { CONNECT, MTU, DISCOVER, DESCRIPTOR, WRITE }
@@ -200,6 +197,10 @@ private class GattSession(
     @Volatile
     private var channels: GattChannels? = null
 
+    /** `true` cuando [connect] ha terminado: hasta entonces un corte es un intento de conexion fallido. */
+    @Volatile
+    private var ready = false
+
     /** `true` si la conexion esta lista (canales resueltos, notificaciones activas) y sin fallos. */
     val isUsable: Boolean
         get() = channels != null && failureRef.get() == null
@@ -209,24 +210,22 @@ private class GattSession(
     // ---------------------------------------------------------------------------------------
 
     suspend fun connect() {
-        require(BluetoothAdapter.checkBluetoothAddress(address)) {
-            "Direccion Bluetooth no valida"
-        }
-        if (!context.hasBluetoothConnectPermission()) throw SecurityException(PERMISSION_MESSAGE)
+        if (!BluetoothAdapter.checkBluetoothAddress(address)) throw IOException(BluetoothMessages.INVALID_ADDRESS)
+        if (!context.hasBluetoothConnectPermission()) throw SecurityException(BluetoothMessages.PERMISSION)
         val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
-            ?: throw IOException("Este dispositivo no tiene Bluetooth")
-        if (!adapter.isEnabled) throw IOException("Bluetooth desactivado")
+            ?: throw IOException(BluetoothMessages.NO_BLUETOOTH)
+        if (!adapter.isEnabled) throw IOException(BluetoothMessages.BLUETOOTH_OFF)
         val device = adapter.getRemoteDevice(address)
 
         debug("conectando a $address")
         runOp(OpKind.CONNECT, CONNECT_TIMEOUT_MS) { startConnect(device) }
-        val gatt = gattRef.get() ?: throw IOException("Conexion BLE cerrada durante la conexion")
+        val gatt = gattRef.get() ?: throw linkError("cliente GATT cerrado durante la conexion")
 
         // El MTU solo acelera escrituras largas: si no hay respuesta se sigue con el minimo.
         try {
             runOp(OpKind.MTU, MTU_TIMEOUT_MS) { startRequestMtu(gatt) }
         } catch (e: IOException) {
-            debug("MTU no negociado, se usa $negotiatedMtu: ${e.message}")
+            debug("MTU no negociado, se usa $negotiatedMtu: ${e.cause?.message}")
         }
         debug("MTU = $negotiatedMtu")
 
@@ -234,12 +233,13 @@ private class GattSession(
         val resolved = resolveChannels(gatt)
         channels = resolved
         enableNotifications(gatt, resolved.notify)
+        ready = true
     }
 
     /** Desconecta y cierra el GATT. Idempotente; seguro de llamar tambien si `connect` fallo. */
     suspend fun shutdown() {
         closing.set(true)
-        failAll(IOException("Transporte BLE cerrado"))
+        failAll(IOException(BluetoothMessages.CLOSED))
         val gatt = gattRef.get() ?: return
         if (!disconnected.isCompleted) {
             disconnectQuietly(gatt)
@@ -259,16 +259,13 @@ private class GattSession(
             )
         }
         val layout = selectGattLayout(infos)
-            ?: throw IOException(
-                "El adaptador no expone un canal serie BLE compatible. Servicios: " +
-                    services.joinToString { it.uuid.toString() },
-            )
+            ?: throw incompatible("sin canal serie. Servicios: " + services.joinToString { it.uuid.toString() })
         debug("disposicion GATT elegida: ${layout.kind}")
         val service = services[layout.serviceIndex]
         val notify = service.getCharacteristic(layout.notifyUuid)
         val write = service.getCharacteristic(layout.writeUuid)
         if (notify == null || write == null) {
-            throw IOException("Faltan caracteristicas GATT tras el descubrimiento")
+            throw incompatible("faltan caracteristicas GATT tras el descubrimiento")
         }
         val writeType = if (layout.writeWithResponse) {
             BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
@@ -280,10 +277,10 @@ private class GattSession(
 
     private suspend fun enableNotifications(gatt: BluetoothGatt, notify: BluetoothGattCharacteristic) {
         if (!setCharacteristicNotification(gatt, notify)) {
-            throw IOException("No se pudieron activar las notificaciones GATT")
+            throw linkError("no se pudieron activar las notificaciones GATT")
         }
         val cccd = notify.getDescriptor(CCCD_UUID)
-            ?: throw IOException("La caracteristica de notificacion no tiene CCCD (0x2902)")
+            ?: throw incompatible("la caracteristica de notificacion no tiene CCCD (0x2902)")
         val value = if (notify.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0) {
             BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
         } else {
@@ -298,12 +295,12 @@ private class GattSession(
 
     /** Escribe [payload] troceado a `mtu - 3` bytes, una operacion GATT por trozo. */
     suspend fun write(payload: ByteArray) {
-        val target = channels ?: throw IOException("Canal BLE no preparado")
+        val target = channels ?: throw linkError("canal BLE no preparado")
         val chunkSize = (negotiatedMtu - ATT_HEADER_BYTES).coerceIn(MIN_WRITE_CHUNK, MAX_WRITE_CHUNK)
         var offset = 0
         while (offset < payload.size) {
             val end = minOf(offset + chunkSize, payload.size)
-            val gatt = gattRef.get() ?: throw IOException("Conexion BLE cerrada")
+            val gatt = gattRef.get() ?: throw linkError("cliente GATT cerrado")
             writeChunk(gatt, target, payload.copyOfRange(offset, end))
             offset = end
         }
@@ -319,7 +316,7 @@ private class GattSession(
                 return
             } catch (e: GattBusyException) {
                 attempts++
-                if (attempts >= MAX_BUSY_RETRIES) throw e
+                if (attempts >= MAX_BUSY_RETRIES) throw linkError("pila GATT ocupada", e)
                 delay(BUSY_RETRY_DELAY_MS)
             }
         }
@@ -342,11 +339,11 @@ private class GattSession(
             try {
                 // Segunda comprobacion: failAll pudo ejecutarse justo antes de publicar `op`.
                 failureRef.get()?.let { throw it }
-                if (!start()) throw IOException("No se pudo iniciar la operacion GATT $kind")
+                if (!start()) throw linkError("no se pudo iniciar la operacion GATT $kind")
                 val status = withTimeoutOrNull(timeoutMs) { op.result.await() }
-                    ?: throw IOException("Tiempo agotado en la operacion GATT $kind")
+                    ?: throw linkError("tiempo agotado en la operacion GATT $kind")
                 if (status != BluetoothGatt.GATT_SUCCESS) {
-                    throw IOException("La operacion GATT $kind fallo (status=$status)")
+                    throw linkError("la operacion GATT $kind fallo (status=$status)")
                 }
             } finally {
                 pending.compareAndSet(op, null)
@@ -366,13 +363,22 @@ private class GattSession(
         inbox.fail(effective)
     }
 
+    /** Error de enlace para el usuario, con el detalle tecnico en la causa. */
+    private fun linkError(detail: String, cause: Throwable? = null): IOException = IOException(
+        if (ready) BluetoothMessages.LINK_LOST else BluetoothMessages.CONNECT_FAILED,
+        IOException(detail, cause),
+    )
+
+    private fun incompatible(detail: String): IOException =
+        IOException(BluetoothMessages.INCOMPATIBLE, IOException(detail))
+
     private fun onLinkLost(status: Int) {
         val reason = if (closing.get()) {
-            "Transporte BLE cerrado"
+            IOException(BluetoothMessages.CLOSED)
         } else {
-            "Conexion BLE perdida o rechazada (status=$status)"
+            linkError("enlace perdido o rechazado (status=$status)")
         }
-        failAll(IOException(reason))
+        failAll(reason)
         disconnected.complete(Unit)
         // Tras un DISCONNECTED hay que cerrar el cliente GATT o se agotan los clientes del sistema.
         gattRef.getAndSet(null)?.let { closeGatt(it) }

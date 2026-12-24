@@ -16,3 +16,15 @@ Texto completo de las licencias:
 - JetBrains Mono: https://github.com/google/fonts/blob/main/ofl/jetbrainsmono/OFL.txt
 
 Los ficheros se redistribuyen sin modificar. Las fuentes no se venden por separado.
+
+## Direcciones de centralitas (opendbc)
+
+Los nombres «Posible…» del auto-escaneo (`app/src/main/kotlin/com/myhealthappcar/diag/HondaEcuNames.kt`) usan las
+direcciones de diagnóstico de 29 bits que opendbc asocia a cada tipo de centralita en **otros** modelos Honda
+(`opendbc/car/honda/values.py` y `opendbc/car/honda/fingerprints.py`). No se incluye código de opendbc y ninguna
+dirección está confirmada para este coche.
+
+- Proyecto: https://github.com/commaai/opendbc
+- Commit: `dfc2b59919384371df3ae7fcd931f86515ea9c77`
+- Licencia MIT: https://github.com/commaai/opendbc/blob/dfc2b59919384371df3ae7fcd931f86515ea9c77/LICENSE
+- Copyright (c) 2020, Comma.ai, Inc.

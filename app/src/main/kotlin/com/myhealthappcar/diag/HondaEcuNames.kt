@@ -1,0 +1,46 @@
+package com.myhealthappcar.diag
+
+/** Sistemas que el OBD-II estandar no consulta; el auto-escaneo los lista como «No verificado». */
+enum class UnverifiedSystem(val label: String) {
+    FRENOS_ABS("Frenos y ABS"),
+    AIRBAGS_SRS("Airbags SRS"),
+    CARROCERIA("Carrocería"),
+    CUADRO("Cuadro de instrumentos"),
+    CLIMATIZACION("Climatización"),
+    ASISTENCIA("Asistencia a la conducción"),
+}
+
+/** Nombre posible de una centralita. [replaces] es la fila «No verificado» que deja de listarse cuando aparece. */
+data class PossibleEcu(val name: String, val replaces: UnverifiedSystem? = null)
+
+/**
+ * Direcciones de diagnostico que opendbc (https://github.com/commaai/opendbc, licencia MIT, commit
+ * dfc2b59919384371df3ae7fcd931f86515ea9c77, `opendbc/car/honda/values.py` y `fingerprints.py`) lista para OTROS Honda.
+ * Ninguna esta confirmada para este coche: por eso el nombre siempre empieza por «Posible».
+ */
+object HondaEcuNames {
+    private val BY_ADDRESS: Map<Int, PossibleEcu> = mapOf(
+        0x10 to PossibleEcu("Posible: motor (PGM-FI)"),
+        0x0B to PossibleEcu("Posible: selector de marchas"),
+        0x1E to PossibleEcu("Posible: transmisión"),
+        0x28 to PossibleEcu("Posible: frenos (VSA)", UnverifiedSystem.FRENOS_ABS),
+        0x2B to PossibleEcu("Posible: servofreno eléctrico"),
+        0x30 to PossibleEcu("Posible: dirección (EPS)"),
+        0x53 to PossibleEcu("Posible: airbags (SRS)", UnverifiedSystem.AIRBAGS_SRS),
+        0x60 to PossibleEcu("Posible: cuadro", UnverifiedSystem.CUADRO),
+        0x61 to PossibleEcu("Posible: head-up display"),
+        0xB0 to PossibleEcu("Posible: radar delantero", UnverifiedSystem.ASISTENCIA),
+        0xB5 to PossibleEcu("Posible: cámara delantera", UnverifiedSystem.ASISTENCIA),
+        0xEF to PossibleEcu("Posible: pasarela (gateway)"),
+    )
+
+    /** Parte fija de un identificador fisico de peticion de 29 bits: `18 DA <destino> F1`. */
+    private const val PHYSICAL_REQUEST = 0x18DA00F1
+    private val FIXED_BITS = 0xFFFF00FF.toInt()
+
+    /** El nombre posible de la centralita a la que se dirige [requestId]; null si no se puede proponer ninguno. */
+    fun forRequestId(requestId: Int): PossibleEcu? {
+        if (requestId and FIXED_BITS != PHYSICAL_REQUEST) return null
+        return BY_ADDRESS[(requestId shr 8) and 0xFF]
+    }
+}

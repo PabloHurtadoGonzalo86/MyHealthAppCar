@@ -6,11 +6,13 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -39,11 +41,20 @@ fun AppRoot(viewModel: HealthViewModel) {
     }
     val requestPermissions = { permissionLauncher.launch(requiredBluetoothPermissions().toTypedArray()) }
 
+    // Un auto-escaneo tarda alrededor de un minuto: si la pantalla se apaga, Android puede congelar la app.
+    val view = LocalView.current
+    if (core.scanning) {
+        DisposableEffect(view) {
+            view.keepScreenOn = true
+            onDispose { view.keepScreenOn = false }
+        }
+    }
+
     MyHealthTheme {
         if (showConnection) {
             BackHandler { showConnection = false }
             ConexionScreen(
-                state = core.conexionState(),
+                state = core.conexionState(System.currentTimeMillis()),
                 onBack = { showConnection = false },
                 onToggleDemo = viewModel::setDemoMode,
                 onSearch = { if (core.permissionGranted) viewModel.searchAdapters() else requestPermissions() },
@@ -69,11 +80,11 @@ fun AppRoot(viewModel: HealthViewModel) {
                         onReport = { shareReport(context, core.reportText(now)) },
                         onRescan = { viewModel.startScan() },
                     )
-                    AppTab.EN_VIVO -> EnVivoScreen(state = core.live)
+                    AppTab.EN_VIVO -> EnVivoScreen(state = core.enVivoState())
                     AppTab.FALLOS -> FallosScreen(
                         state = core.fallosState(),
                         onSelectKind = viewModel::selectDtcKind,
-                        onRetry = { viewModel.connect() },
+                        onRetry = viewModel::rereadCodes,
                     )
                 }
             }

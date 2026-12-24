@@ -2,6 +2,7 @@ package com.myhealthappcar.diag
 
 import com.myhealthappcar.obd.Dtc
 import com.myhealthappcar.obd.DtcCategory
+import com.myhealthappcar.ui.model.DtcEmptyReason
 import com.myhealthappcar.ui.model.DtcListKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -47,5 +48,25 @@ class UiMapperFallosTest {
     fun noDataGivesAnEmptyList() {
         val rows = UiMapper.fallos(ObdSnapshot(), DtcListKind.ALMACENADOS, loading = false).rows
         assertTrue(rows.isEmpty())
+    }
+
+    private fun reason(snapshot: ObdSnapshot, connected: Boolean = false) =
+        UiMapper.fallos(snapshot, DtcListKind.ALMACENADOS, loading = false, connected = connected).emptyReason
+
+    @Test
+    fun anAnsweredEmptyListMeansNoCodes() {
+        assertEquals(DtcEmptyReason.SIN_CODIGOS, reason(ObdSnapshot(stored = emptyList())))
+    }
+
+    @Test
+    fun aListThatDidNotAnswerIsNotAnEmptyList() {
+        assertEquals(DtcEmptyReason.SIN_RESPUESTA, reason(ObdSnapshot(supportedPids = setOf(0x05))))
+        assertEquals(DtcEmptyReason.SIN_RESPUESTA, reason(ObdSnapshot(pending = emptyList())))
+        assertEquals(DtcEmptyReason.SIN_RESPUESTA, reason(ObdSnapshot(), connected = true))
+    }
+
+    @Test
+    fun beforeReadingAnythingThereIsNothingToShow() {
+        assertEquals(DtcEmptyReason.SIN_LEER, reason(ObdSnapshot()))
     }
 }

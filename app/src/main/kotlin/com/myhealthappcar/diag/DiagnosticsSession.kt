@@ -8,9 +8,28 @@ import com.myhealthappcar.obd.ObdProtocolException
 import com.myhealthappcar.obd.ObdTimeoutException
 import com.myhealthappcar.obd.PidReading
 import com.myhealthappcar.obd.UdsDtcResult
+import com.myhealthappcar.obd.UdsDtcStatusBit
 
 /** Una centralita encontrada por el auto-escaneo y, si contesto a UDS, cuantos codigos almacena. */
-data class EcuScanEntry(val info: EcuInfo, val udsFaultCount: Int?)
+data class EcuScanEntry(val info: EcuInfo, val udsFaultCount: Int?) {
+    /** Contesta a UDS, pero su lista de codigos no se pudo leer o interpretar: no se sabe si tiene fallos. */
+    val codesUnread: Boolean get() = info.respondedToUds && udsFaultCount == null
+}
+
+/** Bits del byte de estado UDS que significan que hay un fallo. */
+private val FAULT_STATUS_MASK =
+    UdsDtcStatusBit.TEST_FAILED.mask or UdsDtcStatusBit.PENDING_DTC.mask or UdsDtcStatusBit.CONFIRMED_DTC.mask
+
+/**
+ * Cuantos de los codigos de una respuesta `19 02 FF` son fallos (testFailed, pendingDTC o confirmedDTC). La mascara FF
+ * devuelve tambien codigos cuyo unico estado es "prueba no completada", que no son fallos. Null (no se sabe) si la
+ * centralita declara que no informa ninguno de esos tres bits.
+ */
+internal fun udsFaultCount(result: UdsDtcResult.Ok): Int? {
+    val available = result.availabilityMask
+    if (available != null && available and FAULT_STATUS_MASK == 0) return null
+    return result.dtcs.count { (it.statusByte ?: 0) and FAULT_STATUS_MASK != 0 }
+}
 
 /**
  * Envoltorio de solo lectura sobre [ObdClient]: ordena las lecturas que hace la app (foto completa, valores en vivo,
@@ -28,20 +47,26 @@ class DiagnosticsSession(private val client: ObdClient) {
     /** Foto completa: PIDs soportados, monitores, las tres listas de codigos, VIN y valores de los PIDs vivos. */
     suspend fun readSnapshot(): ObdSnapshot {
         val supported = client.supportedPids()
+        val codes = withFreshCodes(ObdSnapshot(supportedPids = supported))
+        val vin = attempt { client.readVin() }
+        val readings = readPids((LiveSpecs.all.map { it.pid } + UiMapper.PID_ODOMETER).filter { it in supported })
+        return codes.copy(readings = readings, vin = vin)
+    }
+
+    /**
+     * Relee solo los monitores y las tres listas de codigos sobre [base]. Lo que no conteste esta vez queda a null (no
+     * se conserva lo anterior como si fuera actual). Devuelve null si no contesta nada.
+     */
+    suspend fun readCodes(base: ObdSnapshot): ObdSnapshot? = withFreshCodes(base).takeIf { it.hasDiagnosticAnswer }
+
+    private suspend fun withFreshCodes(base: ObdSnapshot): ObdSnapshot {
         val readiness = attempt { client.readiness() }
+        // Una lista vacia que contradice el numero de codigos del PID 01 no es fiable: se trata como no leida.
         val stored = attempt { client.readDtcReport(DtcKind.STORED) }?.dtcs
+            ?.takeUnless { it.isEmpty() && (readiness?.dtcCount ?: 0) > 0 }
         val pending = attempt { client.readDtcReport(DtcKind.PENDING) }?.dtcs
         val permanent = attempt { client.readDtcReport(DtcKind.PERMANENT) }?.dtcs
-        val vin = attempt { client.readVin() }
-        return ObdSnapshot(
-            supportedPids = supported,
-            readings = readPids((LiveSpecs.all.map { it.pid } + UiMapper.PID_ODOMETER).filter { it in supported }),
-            readiness = readiness,
-            stored = stored,
-            pending = pending,
-            permanent = permanent,
-            vin = vin,
-        )
+        return base.copy(readiness = readiness, stored = stored, pending = pending, permanent = permanent)
     }
 
     /** Lee [pids] en orden; los que el coche no contesta se omiten. */
@@ -66,7 +91,7 @@ class DiagnosticsSession(private val client: ObdClient) {
         for ((index, info) in found.withIndex()) {
             val faults = if (info.respondedToUds) {
                 when (val result = attempt { client.readUdsDtcs(info.address) }) {
-                    is UdsDtcResult.Ok -> result.dtcs.size
+                    is UdsDtcResult.Ok -> udsFaultCount(result)
                     else -> null
                 }
             } else {

@@ -10,11 +10,14 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,7 +35,9 @@ import androidx.compose.ui.unit.dp
 import com.myhealthappcar.R
 import com.myhealthappcar.ui.DesignPreviewFrame
 import com.myhealthappcar.ui.MainScaffold
+import com.myhealthappcar.ui.components.Footnote
 import com.myhealthappcar.ui.components.Hairline
+import com.myhealthappcar.ui.components.NoticeCard
 import com.myhealthappcar.ui.components.PrimaryButton
 import com.myhealthappcar.ui.components.SecondaryButton
 import com.myhealthappcar.ui.components.cssBox
@@ -47,6 +52,7 @@ import com.myhealthappcar.ui.model.EscaneoUiState
 import com.myhealthappcar.ui.theme.AppColors
 import com.myhealthappcar.ui.theme.AppFonts
 import com.myhealthappcar.ui.theme.AppRadius
+import kotlinx.coroutines.launch
 
 /**
  * Pantalla Escaneo (`#screen-escaneo`): `.screen` = columna con gap 16. No hace scroll: lo hace el `MainScaffold`.
@@ -60,12 +66,16 @@ fun EscaneoScreen(
     onRescan: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val header = remember { BringIntoViewRequester() }
+    val scope = rememberCoroutineScope()
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        ScanHeader(state)
-        EcuList(state.rows)
+        ScanHeader(state, Modifier.bringIntoViewRequester(header))
+        state.notice?.let { NoticeCard(it) }
+        if (state.rows.isNotEmpty()) EcuList(state.rows)
+        state.footnote?.let { Footnote(it) }
         // `.btn-row`: rejilla de 2 columnas iguales, gap 10.
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             SecondaryButton(
@@ -76,7 +86,11 @@ fun EscaneoScreen(
             // style="height:48px;font-size:14px;"
             PrimaryButton(
                 text = stringResource(R.string.escaneo_button_rescan),
-                onClick = onRescan,
+                // El boton queda al final de una lista larga: se vuelve a la cabecera, donde estan progreso y avisos.
+                onClick = {
+                    onRescan()
+                    scope.launch { header.bringIntoView() }
+                },
                 modifier = Modifier.weight(1f),
                 height = 48.dp,
                 fontSize = 14f,
@@ -106,9 +120,9 @@ private val ScanPercentStyle = designStyle(
 
 /** `.scan-header`: borde 1px, radio 16, padding 16, columna con gap 10; fila superior alineada por la linea base. */
 @Composable
-private fun ScanHeader(state: EscaneoUiState) {
+private fun ScanHeader(state: EscaneoUiState, modifier: Modifier = Modifier) {
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .cssBox(RoundedCornerShape(AppRadius.Md), AppColors.Surface, AppColors.Border)
             .padding(16.dp),
@@ -234,7 +248,8 @@ private fun ecuStateLook(row: EcuRow): EcuStateLook = when (row.status) {
     EcuStatus.RESPONDIO -> {
         val faults = row.faultCount
         if (faults == null) {
-            EcuStateLook(stringResource(R.string.escaneo_ecu_responded_unknown_count), AppColors.InkMuted, AppColors.SurfaceRaised)
+            val text = if (row.codesUnread) R.string.escaneo_ecu_codes_unread else R.string.escaneo_ecu_responded_unknown_count
+            EcuStateLook(stringResource(text), AppColors.InkMuted, AppColors.SurfaceRaised)
         } else {
             val text = pluralStringResource(R.plurals.escaneo_ecu_responded, faults, faults)
             when {

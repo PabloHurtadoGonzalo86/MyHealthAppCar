@@ -85,11 +85,11 @@ class SppElmTransport(context: Context, private val deviceAddress: String) : Obd
 
     private suspend fun connectNew() {
         val address = deviceAddress.uppercase()
-        require(BluetoothAdapter.checkBluetoothAddress(address)) { "Direccion Bluetooth no valida" }
-        if (!appContext.hasBluetoothConnectPermission()) throw SecurityException(PERMISSION_MESSAGE)
+        if (!BluetoothAdapter.checkBluetoothAddress(address)) throw IOException(BluetoothMessages.INVALID_ADDRESS)
+        if (!appContext.hasBluetoothConnectPermission()) throw SecurityException(BluetoothMessages.PERMISSION)
         val adapter = appContext.getSystemService(BluetoothManager::class.java)?.adapter
-            ?: throw IOException("Este dispositivo no tiene Bluetooth")
-        if (!adapter.isEnabled) throw IOException("Bluetooth desactivado")
+            ?: throw IOException(BluetoothMessages.NO_BLUETOOTH)
+        if (!adapter.isEnabled) throw IOException(BluetoothMessages.BLUETOOTH_OFF)
         val device = adapter.getRemoteDevice(address)
 
         debug("conectando SPP a $address")
@@ -100,6 +100,9 @@ class SppElmTransport(context: Context, private val deviceAddress: String) : Obd
             val newConnection = Connection(socket)
             check(connection.compareAndSet(null, newConnection)) { "Estado inesperado: conexion SPP ya existente" }
             newConnection.startReading()
+        } catch (e: IOException) {
+            closeQuietly(socket)
+            throw IOException(BluetoothMessages.CONNECT_FAILED, e)
         } catch (t: Throwable) {
             closeQuietly(socket)
             throw t
@@ -122,8 +125,9 @@ class SppElmTransport(context: Context, private val deviceAddress: String) : Obd
                     active.output.write(bytes)
                     active.output.flush()
                 } catch (e: IOException) {
-                    active.inbox.fail(e)
-                    throw e
+                    val lost = IOException(BluetoothMessages.LINK_LOST, e)
+                    active.inbox.fail(lost)
+                    throw lost
                 }
             }
         }
@@ -150,13 +154,15 @@ class SppElmTransport(context: Context, private val deviceAddress: String) : Obd
     }
 
     private fun requireConnection(): Connection =
-        connection.get() ?: throw IOException("Transporte SPP no abierto o ya cerrado")
+        connection.get() ?: throw IOException(BluetoothMessages.LINK_LOST)
 
     private fun createSocket(device: BluetoothDevice): BluetoothSocket {
         try {
             return device.createRfcommSocketToServiceRecord(SPP_UUID)
         } catch (e: SecurityException) {
             throw permissionLost(e)
+        } catch (e: IOException) {
+            throw IOException(BluetoothMessages.CONNECT_FAILED, e)
         }
     }
 
@@ -204,7 +210,7 @@ class SppElmTransport(context: Context, private val deviceAddress: String) : Obd
         // en un fallo de la bandeja y las lecturas pendientes se enteran.
         private val readerScope = CoroutineScope(
             SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, error ->
-                inbox.fail(IOException("Error inesperado en la lectura SPP: ${error.message}", error))
+                inbox.fail(IOException(BluetoothMessages.LINK_LOST, error))
             },
         )
 
@@ -217,16 +223,16 @@ class SppElmTransport(context: Context, private val deviceAddress: String) : Obd
                         if (read < 0) break
                         inbox.feed(buffer, read)
                     }
-                    inbox.fail(IOException("El adaptador cerro la conexion SPP"))
+                    inbox.fail(IOException(BluetoothMessages.LINK_LOST))
                 } catch (e: IOException) {
-                    inbox.fail(IOException("Conexion SPP perdida: ${e.message}", e))
+                    inbox.fail(IOException(BluetoothMessages.LINK_LOST, e))
                 }
             }
         }
 
         /** Cierra todo; el cierre del socket desbloquea el `read()` del bucle de lectura. */
         fun shutdown() {
-            inbox.fail(IOException("Transporte SPP cerrado"))
+            inbox.fail(IOException(BluetoothMessages.CLOSED))
             closeQuietly(output)
             closeQuietly(input)
             closeQuietly(socket)
@@ -238,9 +244,6 @@ class SppElmTransport(context: Context, private val deviceAddress: String) : Obd
 private const val TAG = "SppElmTransport"
 
 private const val READ_BUFFER_BYTES = 1024
-
-private const val PERMISSION_MESSAGE =
-    "Falta el permiso BLUETOOTH_CONNECT; concedelo antes de usar el adaptador SPP"
 
 /** UUID estandar del Serial Port Profile. */
 private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
@@ -255,7 +258,7 @@ private fun debug(msg: String) {
 }
 
 private fun permissionLost(cause: SecurityException): SecurityException =
-    SecurityException(PERMISSION_MESSAGE, cause)
+    SecurityException(BluetoothMessages.PERMISSION, cause)
 
 private fun closeQuietly(closeable: Closeable) {
     try {

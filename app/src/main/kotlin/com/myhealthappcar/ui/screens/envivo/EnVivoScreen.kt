@@ -22,6 +22,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.myhealthappcar.R
+import com.myhealthappcar.ui.components.NoticeCard
 import com.myhealthappcar.ui.model.EnVivoUiState
 import com.myhealthappcar.ui.model.LiveReading
 import com.myhealthappcar.ui.theme.AppColors
@@ -59,6 +60,10 @@ fun EnVivoScreen(state: EnVivoUiState, modifier: Modifier = Modifier) {
     val rpmFraction = gaugeFraction(state.rpm, RpmGaugeMax)
     val speedFraction = gaugeFraction(state.speedKmh, SpeedGaugeMax)
     Column(modifier = modifier.fillMaxWidth()) {
+        state.notice?.let {
+            NoticeCard(it)
+            Spacer(Modifier.height(16.dp))
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
