@@ -17,8 +17,9 @@ Hay dos modos:
 - `app/.../data/bluetooth/` — transportes BLE (GATT) y SPP, escáner y permisos.
 - `app/.../diag/` — lógica: `HealthModel` (puntuación orientativa documentada en su KDoc), `DiagnosticsSession`,
   `LiveTracker`.
-- `app/.../telemetry/` — registro de los viajes reales: graba en el móvil (`TripStore`), servicio en primer plano con
-  ubicación (`TripService`) y envío al servidor del usuario (`TelemetryUploader`). El modo demo nunca se graba ni se
+- `app/.../telemetry/` — registro de los viajes reales: graba en el móvil (`TripStore`), servicio en primer plano
+  (`TripService`) con ubicación y satélites (`LocationRecorder`) y sensores, batería y red del móvil (`PhoneRecorder`;
+  sin micrófono, cámara ni redes o aparatos de alrededor), y envío al servidor del usuario (`TelemetryUploader`). El modo demo nunca se graba ni se
   envía; la dirección y el token del servidor se pegan en la app y nunca van en el repo.
 - `app/.../ui/model/UiModels.kt` — contrato de estado entre ViewModel y pantallas (las pantallas no conocen OBD).
 - `app/.../ui/theme/Tokens.kt` — tokens de diseño (colores, radios, tipografías) copiados del diseño de Juice.

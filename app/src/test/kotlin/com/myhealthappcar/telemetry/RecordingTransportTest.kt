@@ -33,7 +33,7 @@ class RecordingTransportTest {
         val simulator = SimulatedElmTransport(SimulatedScenario.WITH_SAMPLE_FAULTS, SimulatedAddressing.TWENTY_NINE_BIT)
         val client = ObdClient(RecordingTransport(simulator, record))
         client.connect()
-        client.probePid(0x01)
+        assertEquals(emptyList<Any>(), client.readAllValues(0x01))
         assertTrue(recorded.any { it.second["tx"] == "0101" && it.second["rx"] != null })
     }
 

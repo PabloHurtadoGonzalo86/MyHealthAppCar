@@ -1,8 +1,12 @@
 package com.myhealthappcar.ui
 
+import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,6 +23,8 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.myhealthappcar.data.bluetooth.missingTripPermissions
 import com.myhealthappcar.data.bluetooth.requiredBluetoothPermissions
+import com.myhealthappcar.telemetry.LocationAccess
+import com.myhealthappcar.telemetry.locationAccess
 import com.myhealthappcar.ui.model.AppTab
 import com.myhealthappcar.ui.model.ConnectionStatus
 import com.myhealthappcar.ui.screens.conexion.ConexionScreen
@@ -47,7 +53,26 @@ fun AppRoot(viewModel: HealthViewModel) {
     // Al conectar con el coche real se piden una vez los permisos opcionales del viaje; se conecta aunque se nieguen.
     var tripPermissionsAsked by rememberSaveable { mutableStateOf(false) }
     val tripPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        viewModel.refreshPermission()
         viewModel.connect()
+    }
+    // Si Android ya no muestra la pregunta (se nego dos veces), queda la ficha de la app en Ajustes.
+    val locationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        viewModel.refreshPermission()
+        val access = context.locationAccess()
+        if (access == LocationAccess.NO_PERMISSION || access == LocationAccess.APPROXIMATE) {
+            val appPage = Uri.fromParts("package", context.packageName, null)
+            context.openSettings(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, appPage))
+        }
+    }
+    val fixLocation = {
+        if (context.locationAccess() == LocationAccess.TURNED_OFF) {
+            context.openSettings(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+        } else {
+            locationLauncher.launch(
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+            )
+        }
     }
     val connectToggle = {
         val connecting = !core.demoMode && core.permissionGranted && core.connection == ConnectionStatus.DESCONECTADO
@@ -82,6 +107,7 @@ fun AppRoot(viewModel: HealthViewModel) {
                 onConnectToggle = connectToggle,
                 onGrantPermission = { requestPermissions() },
                 onPasteServer = { viewModel.setTelemetryServer(clipboardText(context)) },
+                onFixLocation = fixLocation,
             )
         } else {
             val now = System.currentTimeMillis()
@@ -124,4 +150,12 @@ private fun shareReport(context: Context, text: String) {
         putExtra(Intent.EXTRA_TEXT, text)
     }
     context.startActivity(Intent.createChooser(send, null))
+}
+
+private fun Context.openSettings(intent: Intent) {
+    try {
+        startActivity(intent)
+    } catch (_: ActivityNotFoundException) {
+        // Este movil no tiene esa pantalla de ajustes.
+    }
 }

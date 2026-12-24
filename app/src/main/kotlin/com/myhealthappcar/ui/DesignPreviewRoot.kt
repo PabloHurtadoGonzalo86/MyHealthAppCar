@@ -35,6 +35,7 @@ fun DesignPreviewRoot(screen: String) {
                 onConnectToggle = {},
                 onGrantPermission = {},
                 onPasteServer = {},
+                onFixLocation = {},
             )
             else -> Tabbed(AppTab.RESUMEN) { ResumenScreen(designSampleResumen, onStartScan = {}) }
         }

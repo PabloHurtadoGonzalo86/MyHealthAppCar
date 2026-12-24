@@ -153,15 +153,28 @@ public class ObdClient(private val transport: ObdTransport) {
     }
 
     /**
-     * Asks for a mode 01 [pid] without decoding it, so that a [ObdTransport] that records the conversation keeps the raw
-     * answer of the PIDs that [PidTable] has no verified formula for. Returns whether the vehicle answered it.
+     * Asks for any mode 01 [pid] and returns every value [PidTable] can decode, possibly none: the raw answer still reaches
+     * an [ObdTransport] that records the conversation. The ECU with the lowest CAN id is used, as in [readPid].
      */
-    public suspend fun probePid(pid: Int): Boolean = lock.withLock {
+    public suspend fun readAllValues(pid: Int): List<PidReading> = lock.withLock {
         require(pid in 0..0xFF) { "PID fuera de rango: $pid" }
         ensureFunctionalDefaults()
         val reply = request(listOf(0x01, pid))
         reply.failIfUnusable("PID ${pid.toHex2()}")
-        reply.messages.any { it.data.size >= 2 && it.data[0] == 0x41 && it.data[1] == pid }
+        reply.messages
+            .filter { it.data.size >= 2 && it.data[0] == 0x41 && it.data[1] == pid }
+            .sortedBy { it.canId ?: Int.MAX_VALUE }
+            .map { PidTable.decodeFields(pid, it.data.drop(2)) }
+            .firstOrNull { it.isNotEmpty() }
+            .orEmpty()
+    }
+
+    /**
+     * Voltage at the adapter's OBD connector (`AT RV`, "read the input voltage", ELM327 datasheet). It is measured by the
+     * adapter: nothing is sent to the vehicle. Null when the adapter does not know the command.
+     */
+    public suspend fun adapterVoltage(): Double? = lock.withLock {
+        at("ATRV").firstNotNullOfOrNull { VOLTAGE.matchEntire(it.trim())?.groupValues?.get(1)?.toDoubleOrNull() }
     }
 
     /**
@@ -248,6 +261,29 @@ public class ObdClient(private val transport: ObdTransport) {
             if (vin.length == 17 && vin.all { it in '0'..'9' || it in 'A'..'Z' }) return@withLock vin
         }
         null
+    }
+
+    /** Mode 09 information types the vehicle declares (PID 00 bitmap, all ECUs together); empty when it does not answer. */
+    public suspend fun supportedVehicleInfo(): Set<Int> = lock.withLock {
+        ensureFunctionalDefaults()
+        val reply = request(listOf(0x09, 0x00))
+        reply.failIfUnusable("Información del vehículo")
+        reply.messages
+            .filter { it.data.size >= 6 && it.data[0] == 0x49 && it.data[1] == 0x00 }
+            .flatMap { PidTable.decodeSupportedBitmap(0, it.data.subList(2, 6)) }
+            .toSortedSet()
+    }
+
+    /**
+     * Asks for one mode 09 [type] (calibration ids, verification numbers, monitor counters...) without interpreting it: the
+     * raw answer is for an [ObdTransport] that records the conversation. Returns whether the vehicle answered.
+     */
+    public suspend fun probeVehicleInfo(type: Int): Boolean = lock.withLock {
+        require(type in 0..0xFF) { "Tipo fuera de rango: $type" }
+        ensureFunctionalDefaults()
+        val reply = request(listOf(0x09, type))
+        reply.failIfUnusable("Información del vehículo ${type.toHex2()}")
+        reply.messages.any { it.data.size >= 2 && it.data[0] == 0x49 && it.data[1] == type }
     }
 
     // ------------------------------------------------------------------------------------------ UDS and ECU discovery
@@ -592,6 +628,7 @@ public class ObdClient(private val transport: ObdTransport) {
          */
         public val WIDE_SCAN_RANGE_29_BIT: IntProgression = 0x18DA00F1..0x18DAFFF1 step 0x100
 
+        private val VOLTAGE = Regex("""(\d{1,2}(?:\.\d+)?)\s*V?""", RegexOption.IGNORE_CASE)
         private const val LAST_BITMAP_PID = 0xC0
         private const val NRC_SERVICE_NOT_SUPPORTED = 0x11
 

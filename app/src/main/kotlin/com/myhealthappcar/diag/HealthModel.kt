@@ -59,7 +59,7 @@ data class ScoreResult(val score: Int?, val level: HealthLevel, val label: Strin
  *
  * Motor, Transmision, Emisiones y Bateria hibrida solo pueden salir en OK si el coche contesto a la lista de codigos
  * almacenados (servicio 03); sin ella quedan "sin datos", mostrando aun el valor medido (°C, %) si lo hay. La
- * puntuacion solo se calcula cuando [ObdSnapshot.hasDiagnosticData] o el auto-escaneo encontro fallos. "Todo en orden"
+ * puntuacion solo se calcula cuando [ObdSnapshot.hasDiagnosticData] o el auto-escaneo encontro fallos. "Sin fallos en lo leído"
  * exige ademas que contestara la lista de pendientes y que el auto-escaneo no dejara centralitas con codigos sin leer.
  */
 object HealthModel {
@@ -125,7 +125,7 @@ object HealthModel {
         }
         val unread = scanEntries.orEmpty().any { it.codesUnread }
         val label = when (level) {
-            HealthLevel.OK -> if (snapshot.pending != null && !unread) "Todo en orden" else "Sin códigos almacenados"
+            HealthLevel.OK -> if (snapshot.pending != null && !unread) "Sin fallos en lo leído" else "Sin códigos almacenados"
             HealthLevel.ATENCION -> if (onlyScannedFaults) "Fallos en el auto-escaneo" else "Requiere atención"
             HealthLevel.FALLO -> "Fallos detectados"
             HealthLevel.SIN_DATOS -> "Sin datos"
