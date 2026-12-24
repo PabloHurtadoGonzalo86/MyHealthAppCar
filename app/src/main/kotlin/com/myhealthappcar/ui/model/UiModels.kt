@@ -48,11 +48,14 @@ enum class EcuStatus { RESPONDIO, SIN_RESPUESTA, NO_VERIFICADO }
 /** [address] ya formateado: "CAN 0x7E0". [faultCount] solo con sentido si status == RESPONDIO. */
 data class EcuRow(val name: String, val address: String, val status: EcuStatus, val faultCount: Int?)
 
+/** [notice]: aviso que el usuario debe ver; [footnote]: aclaracion sobre lo que se lista. */
 data class EscaneoUiState(
     val title: String,
     val progressPercent: Int,
     val running: Boolean,
     val rows: List<EcuRow>,
+    val notice: String? = null,
+    val footnote: String? = null,
 )
 
 // ---------- En vivo ----------
@@ -60,8 +63,13 @@ data class EscaneoUiState(
 /** [history]: muestras normalizadas 0..1 para la sparkline (puede estar vacia). */
 data class LiveReading(val label: String, val value: String, val unit: String, val history: List<Float>)
 
-/** [rpm]/[speedKmh] null = sin dato (el reloj se muestra en reposo con "—"). */
-data class EnVivoUiState(val rpm: Int?, val speedKmh: Int?, val readings: List<LiveReading>)
+/** [rpm]/[speedKmh] null = sin dato (el reloj se muestra en reposo con "—"). [notice] explica por que no hay datos. */
+data class EnVivoUiState(
+    val rpm: Int?,
+    val speedKmh: Int?,
+    val readings: List<LiveReading>,
+    val notice: String? = null,
+)
 
 // ---------- Fallos ----------
 
@@ -80,4 +88,13 @@ data class DtcRow(
     val critical: Boolean = false,
 )
 
-data class FallosUiState(val selected: DtcListKind, val rows: List<DtcRow>, val loading: Boolean)
+/** Por que no hay filas: el coche dijo que no hay codigos, no contesto a la lectura o todavia no se ha leido nada. */
+enum class DtcEmptyReason { SIN_CODIGOS, SIN_RESPUESTA, SIN_LEER }
+
+data class FallosUiState(
+    val selected: DtcListKind,
+    val rows: List<DtcRow>,
+    val loading: Boolean,
+    val emptyReason: DtcEmptyReason = DtcEmptyReason.SIN_LEER,
+    val notice: String? = null,
+)

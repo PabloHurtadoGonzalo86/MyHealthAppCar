@@ -5,6 +5,7 @@ import com.myhealthappcar.obd.DtcCategory
 import com.myhealthappcar.ui.model.ConnectionChip
 import com.myhealthappcar.ui.model.ConnectionStatus
 import com.myhealthappcar.ui.model.DemoBanner
+import com.myhealthappcar.ui.model.DtcEmptyReason
 import com.myhealthappcar.ui.model.DtcListKind
 import com.myhealthappcar.ui.model.DtcRow
 import com.myhealthappcar.ui.model.EcuRow
@@ -30,69 +31,103 @@ object UiMapper {
     private const val CHIP_LABEL = "OBD · BT"
     private val SPAIN: Locale = Locale.forLanguageTag("es-ES")
 
-    /**
-     * Sistemas del coche que el OBD-II estandar NO consulta: la app no los verifica y lo dice. Son sistemas que tiene
-     * cualquier coche moderno; no se afirma nada sobre sus centralitas concretas (nombres, direcciones, protocolo).
-     */
-    private val UNVERIFIED_SYSTEMS = listOf(
-        "Frenos y ABS",
-        "Airbags SRS",
-        "Carrocería",
-        "Cuadro de instrumentos",
-        "Climatización",
-        "Asistencia a la conducción",
-    )
+    private const val NO_ECU_NOTICE = "Ninguna centralita ha respondido al auto-escaneo."
+    private const val POSSIBLE_NAMES_FOOTNOTE =
+        "Los nombres «Posible…» vienen de otros modelos Honda (proyecto opendbc); no están confirmados para este coche."
 
     fun topBar(status: ConnectionStatus, demoMode: Boolean): TopBarState = TopBarState(
         connection = ConnectionChip(label = CHIP_LABEL, status = status),
         banner = DemoBanner(visible = demoMode, text = DEMO_BANNER_TEXT, vehicleLabel = VEHICLE_LABEL),
     )
 
-    fun resumen(snapshot: ObdSnapshot, lastScanAtMillis: Long?, scanning: Boolean, nowMillis: Long): ResumenUiState {
+    fun resumen(
+        snapshot: ObdSnapshot,
+        lastScanAtMillis: Long?,
+        lastReadAtMillis: Long?,
+        scanning: Boolean,
+        nowMillis: Long,
+    ): ResumenUiState {
         val score = HealthModel.score(snapshot)
         val odometer = snapshot.readings[PID_ODOMETER]?.let { "${LiveTracker.format(it.value, 0)} km" }
         return ResumenUiState(
             score = score.score,
             scoreLabel = score.label,
             scoreLevel = score.level,
-            lastScanText = lastScanText(lastScanAtMillis, nowMillis),
+            lastScanText = lastScanText(lastScanAtMillis, lastReadAtMillis, nowMillis),
             systems = HealthModel.systems(snapshot),
             vehicle = VehicleData(vin = snapshot.vin, odometer = odometer),
             scanning = scanning,
         )
     }
 
-    fun lastScanText(lastScanAtMillis: Long?, nowMillis: Long, zone: ZoneId = ZoneId.systemDefault()): String {
-        if (lastScanAtMillis == null) return "Sin escanear todavía"
-        val at = Instant.ofEpochMilli(lastScanAtMillis).atZone(zone)
+    /**
+     * Lo mas reciente entre el ultimo auto-escaneo terminado y la ultima lectura del coche; con la misma hora gana el
+     * escaneo.
+     */
+    fun lastScanText(
+        lastScanAtMillis: Long?,
+        lastReadAtMillis: Long?,
+        nowMillis: Long,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): String = when {
+        lastScanAtMillis != null && (lastReadAtMillis == null || lastScanAtMillis >= lastReadAtMillis) ->
+            "Último escaneo · ${whenText(lastScanAtMillis, nowMillis, zone)}"
+        lastReadAtMillis != null -> "Última lectura · ${whenText(lastReadAtMillis, nowMillis, zone)}"
+        else -> "Sin escanear todavía"
+    }
+
+    /** «hoy 14:26», «ayer 14:26» o el dia y la hora. */
+    fun whenText(millis: Long, nowMillis: Long, zone: ZoneId = ZoneId.systemDefault()): String {
+        val at = Instant.ofEpochMilli(millis).atZone(zone)
         val today = Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate()
         val time = at.format(DateTimeFormatter.ofPattern("HH:mm", SPAIN))
         return when (at.toLocalDate()) {
-            today -> "Último escaneo · hoy $time"
-            today.minusDays(1) -> "Último escaneo · ayer $time"
-            else -> "Último escaneo · ${at.format(DateTimeFormatter.ofPattern("d MMM HH:mm", SPAIN))}"
+            today -> "hoy $time"
+            today.minusDays(1) -> "ayer $time"
+            else -> at.format(DateTimeFormatter.ofPattern("d MMM HH:mm", SPAIN))
         }
     }
 
-    fun escaneo(entries: List<EcuScanEntry>?, running: Boolean, progressPercent: Int): EscaneoUiState {
+    /**
+     * [failed]: el ultimo intento de auto-escaneo no termino. Las filas de un escaneo anterior no se muestran bajo ese
+     * titulo, porque parecerian un resultado parcial.
+     */
+    fun escaneo(
+        entries: List<EcuScanEntry>?,
+        running: Boolean,
+        progressPercent: Int,
+        failed: Boolean = false,
+    ): EscaneoUiState {
         val title = when {
             running -> "Escaneando centralitas…"
+            failed -> "Auto-escaneo no completado"
             entries == null -> "Listo para escanear"
             else -> "Auto-escaneo completado"
         }
-        val rows = if (entries == null) {
+        val shown = entries.takeUnless { failed }
+        val guesses = shown.orEmpty().map { HondaEcuNames.forRequestId(it.info.address.requestId) }
+        val rows = if (shown == null) {
             emptyList()
         } else {
-            entries.map { entry ->
+            val replaced = guesses.mapNotNullTo(HashSet()) { it?.replaces }
+            shown.zip(guesses) { entry, guess ->
                 EcuRow(
-                    name = ecuName(entry),
+                    name = guess?.name ?: ecuName(entry),
                     address = "CAN 0x%03X".format(entry.info.address.requestId),
                     status = EcuStatus.RESPONDIO,
                     faultCount = entry.udsFaultCount,
                 )
-            } + UNVERIFIED_SYSTEMS.map { name -> EcuRow(name, "—", EcuStatus.NO_VERIFICADO, null) }
+            } + UnverifiedSystem.entries.filter { it !in replaced }
+                .map { EcuRow(it.label, "—", EcuStatus.NO_VERIFICADO, null) }
         }
-        return EscaneoUiState(title = title, progressPercent = progressPercent, running = running, rows = rows)
+        return EscaneoUiState(
+            title = title,
+            progressPercent = progressPercent,
+            running = running,
+            rows = rows,
+            notice = NO_ECU_NOTICE.takeIf { !running && shown != null && shown.isEmpty() },
+            footnote = POSSIBLE_NAMES_FOOTNOTE.takeIf { guesses.any { it != null } },
+        )
     }
 
     private fun ecuName(entry: EcuScanEntry): String = when (val id = entry.info.address.requestId) {
@@ -101,16 +136,32 @@ object UiMapper {
         else -> "Centralita sin identificar"
     }
 
-    fun fallos(snapshot: ObdSnapshot, selected: DtcListKind, loading: Boolean): FallosUiState {
+    /** [connected]: hay sesion abierta, asi que una lista ausente es una lectura sin respuesta, no "sin leer". */
+    fun fallos(
+        snapshot: ObdSnapshot,
+        selected: DtcListKind,
+        loading: Boolean,
+        connected: Boolean = false,
+    ): FallosUiState {
         val list = when (selected) {
             DtcListKind.ALMACENADOS -> snapshot.stored
             DtcListKind.PENDIENTES -> snapshot.pending
             DtcListKind.PERMANENTES -> snapshot.permanent
-        }.orEmpty()
+        }
+        val emptyReason = when {
+            list != null -> DtcEmptyReason.SIN_CODIGOS
+            connected || snapshot.supportedPids.isNotEmpty() || snapshot.hasDiagnosticAnswer -> DtcEmptyReason.SIN_RESPUESTA
+            else -> DtcEmptyReason.SIN_LEER
+        }
         // Regla propia y orientativa (documentada en README): un codigo almacenado o permanente es "critico"
         // (rojo); uno pendiente aun no se ha confirmado y se pinta en ambar.
         val critical = selected != DtcListKind.PENDIENTES
-        return FallosUiState(selected = selected, rows = list.map { dtcRow(it, critical) }, loading = loading)
+        return FallosUiState(
+            selected = selected,
+            rows = list.orEmpty().map { dtcRow(it, critical) },
+            loading = loading,
+            emptyReason = emptyReason,
+        )
     }
 
     private fun dtcRow(dtc: Dtc, critical: Boolean): DtcRow = DtcRow(

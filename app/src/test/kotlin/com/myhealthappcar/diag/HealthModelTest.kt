@@ -88,6 +88,68 @@ class HealthModelTest {
         assertEquals(HealthLevel.OK, engine.level)
     }
 
+    private fun cards(snapshot: ObdSnapshot) = HealthModel.systems(snapshot).associateBy { it.id }
+
+    private val measured = mapOf(
+        0x05 to PidReading(0x05, "Temperatura del refrigerante", 88.0, "°C"),
+        0x5B to PidReading(0x5B, "Batería híbrida", 62.0, "%"),
+    )
+
+    @Test
+    fun withoutTheStoredListNoCardIsOk() {
+        val snapshot = ObdSnapshot(readiness = readiness(), pending = emptyList(), permanent = emptyList())
+        val cards = cards(snapshot)
+        assertEquals(emptyList<SystemId>(), cards.values.filter { it.level == HealthLevel.OK }.map { it.id })
+        assertEquals("—", cards.getValue(SystemId.TRANSMISION).value)
+        assertEquals("—", cards.getValue(SystemId.EMISIONES).value)
+        assertEquals("—", cards.getValue(SystemId.MOTOR).value)
+        assertEquals("—", cards.getValue(SystemId.BATERIA_HIBRIDA).value)
+    }
+
+    @Test
+    fun measuredValuesAreStillShownWithoutTheStoredList() {
+        val cards = cards(ObdSnapshot(readings = measured, readiness = readiness()))
+        assertEquals("88 °C", cards.getValue(SystemId.MOTOR).value)
+        assertEquals(HealthLevel.SIN_DATOS, cards.getValue(SystemId.MOTOR).level)
+        assertEquals("62 %", cards.getValue(SystemId.BATERIA_HIBRIDA).value)
+        assertEquals(HealthLevel.SIN_DATOS, cards.getValue(SystemId.BATERIA_HIBRIDA).level)
+    }
+
+    @Test
+    fun measuredValuesAreOkOnceTheStoredListAnswered() {
+        val cards = cards(ObdSnapshot(readings = measured, stored = emptyList()))
+        assertEquals(HealthLevel.OK, cards.getValue(SystemId.MOTOR).level)
+        assertEquals(HealthLevel.OK, cards.getValue(SystemId.BATERIA_HIBRIDA).level)
+        assertEquals(HealthLevel.OK, cards.getValue(SystemId.TRANSMISION).level)
+        assertEquals(HealthLevel.OK, cards.getValue(SystemId.EMISIONES).level)
+    }
+
+    @Test
+    fun hybridBatteryWithoutItsPidStaysWithoutData() {
+        val card = cards(ObdSnapshot(stored = emptyList())).getValue(SystemId.BATERIA_HIBRIDA)
+        assertEquals(HealthLevel.SIN_DATOS, card.level)
+    }
+
+    @Test
+    fun milOnIsShownEvenWithoutTheStoredList() {
+        val card = cards(ObdSnapshot(readiness = readiness(milOn = true))).getValue(SystemId.EMISIONES)
+        assertEquals(HealthLevel.ATENCION, card.level)
+        assertEquals("MIL encendido", card.value)
+    }
+
+    @Test
+    fun twoEmptySecondaryListsAloneDoNotScore() {
+        val result = HealthModel.score(ObdSnapshot(pending = emptyList(), permanent = emptyList()))
+        assertNull(result.score)
+        assertEquals(HealthLevel.SIN_DATOS, result.level)
+    }
+
+    @Test
+    fun aCodeInASecondaryListIsEnoughToScore() {
+        assertEquals(96, HealthModel.score(ObdSnapshot(pending = listOf(dtc("P0300")))).score)
+        assertEquals(90, HealthModel.score(ObdSnapshot(permanent = listOf(dtc("P0300")))).score)
+    }
+
     @Test
     fun faultsAreSingularOrPlural() {
         val one = HealthModel.systems(ObdSnapshot(stored = listOf(dtc("P0300")))).first { it.id == SystemId.MOTOR }

@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
@@ -58,6 +59,8 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.myhealthappcar.R
+import com.myhealthappcar.ui.components.NoticeCard
+import com.myhealthappcar.ui.model.DtcEmptyReason
 import com.myhealthappcar.ui.model.DtcListKind
 import com.myhealthappcar.ui.model.DtcRow
 import com.myhealthappcar.ui.model.FallosUiState
@@ -101,8 +104,9 @@ fun FallosScreen(
                 state.rows.forEach { row -> DtcCard(row) }
             }
         } else if (!state.loading) {
-            EmptyState(kind = state.selected)
+            EmptyState(kind = state.selected, reason = state.emptyReason)
         }
+        state.notice?.let { NoticeCard(it) }
         RetryButton(onClick = onRetry)
         BasicText(
             text = stringResource(R.string.fallos_readonly_note),
@@ -278,8 +282,10 @@ private fun Chip(text: String, origin: Boolean, modifier: Modifier = Modifier) {
 
 // ---------- Estado vacio (.empty-state) ----------
 
+/** El tic verde solo cuando el coche ha contestado que no hay codigos; sin respuesta o sin leer, en gris neutro. */
 @Composable
-private fun EmptyState(kind: DtcListKind, modifier: Modifier = Modifier) {
+private fun EmptyState(kind: DtcListKind, reason: DtcEmptyReason, modifier: Modifier = Modifier) {
+    val noCodes = reason == DtcEmptyReason.SIN_CODIGOS
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -292,14 +298,27 @@ private fun EmptyState(kind: DtcListKind, modifier: Modifier = Modifier) {
         Box(
             modifier = Modifier
                 .size(56.dp)
-                .background(AppColors.MintBg, CircleShape)
-                .border(1.dp, AppColors.MintBorder, CircleShape),
+                .background(if (noCodes) AppColors.MintBg else AppColors.SurfaceRaised, CircleShape)
+                .border(1.dp, if (noCodes) AppColors.MintBorder else AppColors.BorderStrong, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Image(imageVector = FallosIcons.Check, contentDescription = null, modifier = Modifier.size(26.dp))
+            if (noCodes) {
+                Image(imageVector = FallosIcons.Check, contentDescription = null, modifier = Modifier.size(26.dp))
+            } else {
+                BasicText(
+                    text = stringResource(R.string.fallos_no_data_symbol),
+                    modifier = Modifier.clearAndSetSemantics {},
+                    style = fallosTextStyle(
+                        fontFamily = AppFonts.Mono,
+                        fontSize = 22f,
+                        fontWeight = FontWeight.Bold,
+                        color = AppColors.InkMuted,
+                    ),
+                )
+            }
         }
         BasicText(
-            text = stringResource(R.string.fallos_empty_title),
+            text = stringResource(if (noCodes) R.string.fallos_empty_title else R.string.fallos_no_data_title),
             style = fallosTextStyle(
                 fontFamily = AppFonts.Mono,
                 fontSize = 22f,
@@ -309,7 +328,13 @@ private fun EmptyState(kind: DtcListKind, modifier: Modifier = Modifier) {
             ),
         )
         BasicText(
-            text = stringResource(kind.emptyDescriptionRes()),
+            text = stringResource(
+                when (reason) {
+                    DtcEmptyReason.SIN_CODIGOS -> kind.emptyDescriptionRes()
+                    DtcEmptyReason.SIN_RESPUESTA -> R.string.fallos_no_answer
+                    DtcEmptyReason.SIN_LEER -> R.string.fallos_not_read
+                },
+            ),
             modifier = Modifier.widthIn(max = 240.dp),
             style = fallosTextStyle(
                 fontFamily = AppFonts.Sans,
@@ -486,7 +511,14 @@ private fun FallosScreenPreview() {
 @Preview(widthDp = 390, heightDp = 844)
 @Composable
 private fun FallosScreenEmptyPreview() {
-    FallosPreviewFrame(FallosUiState(selected = DtcListKind.PERMANENTES, rows = emptyList(), loading = false))
+    FallosPreviewFrame(
+        FallosUiState(
+            selected = DtcListKind.PERMANENTES,
+            rows = emptyList(),
+            loading = false,
+            emptyReason = DtcEmptyReason.SIN_CODIGOS,
+        ),
+    )
 }
 
 @Preview(widthDp = 390, heightDp = 844)

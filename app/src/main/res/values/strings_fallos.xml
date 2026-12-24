@@ -12,6 +12,12 @@
     <string name="fallos_empty_title">0 fallos</string>
     <string name="fallos_empty_permanent">No hay códigos permanentes registrados en la centralita.</string>
 
+    <!-- Vacío sin confirmación del coche: ni tic verde ni «0 fallos» -->
+    <string name="fallos_no_data_title">Sin datos</string>
+    <string name="fallos_no_data_symbol">—</string>
+    <string name="fallos_no_answer">El coche no ha respondido a esta lectura. No significa que no haya códigos.</string>
+    <string name="fallos_not_read">Conecta con el coche para leer los códigos.</string>
+
     <string name="fallos_retry">Leer de nuevo</string>
     <string name="fallos_readonly_note">Modo solo lectura · no modifica la centralita</string>
 

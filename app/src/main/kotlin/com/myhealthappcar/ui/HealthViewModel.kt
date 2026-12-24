@@ -30,11 +30,11 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -46,13 +46,22 @@ data class AppCore(
     val connection: ConnectionStatus = ConnectionStatus.DESCONECTADO,
     /** Motivo legible del ultimo fallo de conexion o de lectura; null si no lo hay. */
     val error: String? = null,
+    /** Motivo del ultimo auto-escaneo que no termino; se borra al empezar otro o al conectar. */
+    val scanError: String? = null,
+    /** Por que no se ha podido ni empezar el auto-escaneo que pidio el usuario. */
+    val scanHint: String? = null,
+    /** Aviso de la ultima pulsacion de «Leer de nuevo». */
+    val rereadNotice: String? = null,
     val adapterInfo: AdapterInfo? = null,
     val lastContactMillis: Long? = null,
     val snapshot: ObdSnapshot = ObdSnapshot(),
     val live: EnVivoUiState = EnVivoUiState(rpm = null, speedKmh = null, readings = emptyList()),
     val dtcKind: DtcListKind = DtcListKind.ALMACENADOS,
     val loadingSnapshot: Boolean = false,
+    /** Fin del ultimo auto-escaneo completado. */
     val lastScanAtMillis: Long? = null,
+    /** Ultima lectura de diagnostico que el coche contesto (al conectar, al releer o tras un escaneo). */
+    val lastReadAtMillis: Long? = null,
     val scanning: Boolean = false,
     val scanProgress: Int = 0,
     val scanEntries: List<EcuScanEntry>? = null,
@@ -79,7 +88,11 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
     private var scanJob: Job? = null
     private var searchJob: Job? = null
     private var teardownJob: Job? = null
+    private var rereadJob: Job? = null
     private var session: DiagnosticsSession? = null
+
+    /** Auto-escaneos empezados; sirve para descartar una tanda de datos en vivo que se haya cruzado con uno. */
+    private var scanCount = 0
     private var knownKinds: Map<String, AdapterKind> = emptyMap()
 
     init {
@@ -118,6 +131,7 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
                 AppCore(
                     demoMode = enabled,
                     permissionGranted = it.permissionGranted,
+                    searching = it.searching,
                     candidates = it.candidates,
                     selectedAddress = it.selectedAddress,
                     tab = it.tab,
@@ -144,10 +158,11 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
                 scanner.scanBle().collect { found -> publishCandidates(bonded + found) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (e: SecurityException) {
-                _core.update { it.copy(error = "Falta el permiso de Bluetooth: ${e.message ?: "denegado"}") }
+            } catch (_: SecurityException) {
+                _core.update { it.copy(error = "Falta el permiso de Bluetooth para buscar adaptadores.") }
             } catch (e: IllegalStateException) {
-                _core.update { it.copy(error = "No se pudo buscar adaptadores: ${e.message ?: "Bluetooth no disponible"}") }
+                // El escaner ya trae el texto en espanol y guarda el del sistema como causa.
+                _core.update { it.copy(error = e.message ?: "No se pudo buscar adaptadores.") }
             } finally {
                 _core.update { it.copy(searching = false) }
             }
@@ -161,8 +176,18 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
         _core.update { it.copy(candidates = unique) }
     }
 
+    /**
+     * Marcar otro adaptador con la sesion abierta dejaria elegido uno que no se esta usando: primero se desconecta. En
+     * modo demo la sesion no usa ningun adaptador, asi que no hay nada que cortar.
+     */
     fun selectAdapter(address: String) {
-        _core.update { it.copy(selectedAddress = address) }
+        val core = _core.value
+        val inUse = !core.demoMode && core.connection != ConnectionStatus.DESCONECTADO
+        if (inUse && (address != core.selectedAddress || teardownJob?.isActive == true)) {
+            disconnect(thenSelect = address)
+        } else {
+            _core.update { it.copy(selectedAddress = address) }
+        }
     }
 
     // ---------------------------------------------------------------- conexion
@@ -181,17 +206,17 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun disconnect() {
+    fun disconnect() = disconnect(thenSelect = null)
+
+    private fun disconnect(thenSelect: String?) {
+        val previous = teardownJob
         teardownJob = viewModelScope.launch {
+            // disconnectInternal captura la sesion en el acto; despues se espera a un cierre anterior aun en curso.
             disconnectInternal()
+            previous?.join()
             live.reset()
             _core.update {
-                it.copy(
-                    connection = ConnectionStatus.DESCONECTADO,
-                    live = live.toUiState(),
-                    scanning = false,
-                    loadingSnapshot = false,
-                )
+                it.sessionClosed(live.toUiState()).copy(selectedAddress = thenSelect ?: it.selectedAddress)
             }
         }
     }
@@ -199,12 +224,15 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
     private suspend fun disconnectInternal() {
         // Se captura y se limpia todo antes de cancelar: un connect() posterior no puede pisar lo que se esta cerrando.
         val scan = scanJob
+        val reread = rereadJob
         val job = sessionJob
         val closing = session
         scanJob = null
+        rereadJob = null
         sessionJob = null
         session = null
         scan?.cancelAndJoin()
+        reread?.cancelAndJoin()
         job?.cancelAndJoin()
         if (closing != null) closeQuietly(closing)
     }
@@ -212,6 +240,7 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
     /** Libera el adaptador de una sesion que ha terminado por un fallo (la cancelada la cierra [disconnectInternal]). */
     private suspend fun releaseFailed(failed: DiagnosticsSession) {
         scanJob?.cancel()
+        rereadJob?.cancel()
         if (session === failed) session = null
         withContext(NonCancellable) { closeQuietly(failed) }
     }
@@ -247,23 +276,35 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
             _core.update { it.copy(error = "Concede el permiso de Bluetooth para conectar.", permissionGranted = false) }
             return
         }
-        _core.update { it.copy(connection = ConnectionStatus.CONECTANDO, error = null, loadingSnapshot = true) }
+        _core.update {
+            it.copy(
+                connection = ConnectionStatus.CONECTANDO,
+                error = null,
+                scanError = null,
+                scanHint = null,
+                rereadNotice = null,
+                loadingSnapshot = true,
+            )
+        }
         val current = DiagnosticsSession(ObdClient(transport))
         session = current
-        try {
+        val failure = try {
             val info = current.connect()
             val first = current.readSnapshot()
             val now = System.currentTimeMillis()
+            val anythingRead = first.supportedPids.isNotEmpty() || first.hasDiagnosticAnswer
             live.reset()
             live.update(first.readings)
             _core.update {
                 it.copy(
                     connection = ConnectionStatus.CONECTADO,
+                    error = null,
+                    scanHint = null,
                     adapterInfo = info,
                     snapshot = first,
                     live = live.toUiState(),
                     lastContactMillis = now,
-                    lastScanAtMillis = now,
+                    lastReadAtMillis = now.takeIf { anythingRead },
                     loadingSnapshot = false,
                 )
             }
@@ -273,10 +314,14 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (e: Exception) {
-            failSession(e.message ?: "No se pudo comunicar con el adaptador.")
+            currentCoroutineContext().ensureActive()
+            userMessage(e)
         }
-        // Se llega aqui solo si la sesion acabo por un fallo: se libera el adaptador para poder reconectar.
+        // Se llega aqui solo si la sesion acabo por un fallo. Primero se libera el adaptador y despues se publica el
+        // fallo: cuando la pantalla ofrece reconectar, ya se puede.
         releaseFailed(current)
+        currentCoroutineContext().ensureActive()
+        failSession(failure)
     }
 
     private suspend fun rememberAdapter(start: AppCore) {
@@ -293,24 +338,25 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
     private fun failSession(message: String) {
         // Los datos en vivo caducan con la conexion: no se dejan en pantalla como si fueran actuales.
         live.reset()
-        _core.update {
-            it.copy(
-                connection = ConnectionStatus.DESCONECTADO,
-                error = message,
-                live = live.toUiState(),
-                loadingSnapshot = false,
-                scanning = false,
-            )
-        }
+        _core.update { it.sessionFailed(message, live.toUiState()) }
     }
 
-    /** Bucle de datos en vivo: los relojes en cada ciclo y el resto rotando de dos en dos. */
-    private suspend fun pollLive(current: DiagnosticsSession, supported: Set<Int>) {
+    /**
+     * Bucle de datos en vivo: los relojes en cada ciclo y el resto rotando de dos en dos. Solo termina si el coche deja
+     * de responder, y entonces devuelve el motivo.
+     */
+    private suspend fun pollLive(current: DiagnosticsSession, supported: Set<Int>): String {
         val slow = LiveSpecs.all.map { it.pid }.filter { it in supported && it !in LiveSpecs.fast }
         val fast = LiveSpecs.fast.filter { it in supported }
         var cursor = 0
         var emptyCycles = 0
-        while (currentCoroutineContext().isActive) {
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            if (_core.value.scanning) {
+                // El auto-escaneo ocupa el adaptador: no se pide nada hasta que acabe.
+                delay(POLL_DELAY_MS)
+                continue
+            }
             val batch = ArrayList<Int>(fast)
             repeat(minOf(SLOW_PER_CYCLE, slow.size)) {
                 batch += slow[cursor % slow.size]
@@ -321,12 +367,14 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
                 delay(POLL_DELAY_MS)
                 continue
             }
+            val scansBefore = scanCount
             val readings = current.readPids(batch)
+            // Si un auto-escaneo se ha cruzado con la tanda, parte de ella puede ser de antes de el: se descarta.
+            if (scansBefore != scanCount) continue
             if (readings.isEmpty()) {
                 emptyCycles++
                 if (emptyCycles >= MAX_EMPTY_CYCLES) {
-                    failSession("El coche dejó de responder. Comprueba el contacto y el adaptador.")
-                    return
+                    return "El coche dejó de responder. Comprueba el contacto y el adaptador."
                 }
             } else {
                 emptyCycles = 0
@@ -337,6 +385,68 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    // ---------------------------------------------------------------- codigos de fallo
+
+    /**
+     * "Leer de nuevo": sin conexion, conecta; conectado, relee los monitores y las tres listas de codigos. El resultado,
+     * o el motivo de no poder leer, se ve en la propia pantalla Fallos.
+     */
+    fun rereadCodes() {
+        val core = _core.value
+        when (core.connection) {
+            ConnectionStatus.DESCONECTADO -> connect()
+            ConnectionStatus.CONECTANDO -> Unit
+            ConnectionStatus.CONECTADO -> {
+                val current = session ?: return
+                if (core.scanning) {
+                    _core.update { it.copy(rereadNotice = "Espera a que termine el auto-escaneo.") }
+                } else if (rereadJob?.isActive != true) {
+                    rereadJob = viewModelScope.launch { reread(current) }
+                }
+            }
+        }
+    }
+
+    private suspend fun reread(current: DiagnosticsSession) {
+        _core.update { it.copy(loadingSnapshot = true, rereadNotice = null) }
+        try {
+            val fresh = current.readCodes(_core.value.snapshot)
+            val now = System.currentTimeMillis()
+            _core.update {
+                if (fresh == null) {
+                    it.copy(
+                        loadingSnapshot = false,
+                        rereadNotice = "El coche no ha respondido. Se muestra la lectura anterior.",
+                    )
+                } else {
+                    it.copy(loadingSnapshot = false, snapshot = fresh, lastReadAtMillis = now, lastContactMillis = now)
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            endBrokenSession(current, userMessage(e))
+        }
+    }
+
+    /** Una lectura pedida por el usuario ha encontrado el enlace roto: se cierra la sesion entera y despues se avisa. */
+    private suspend fun endBrokenSession(broken: DiagnosticsSession, message: String) {
+        if (session !== broken) return
+        val scan = scanJob
+        val poll = sessionJob
+        scanJob = null
+        sessionJob = null
+        session = null
+        withContext(NonCancellable) {
+            scan?.cancelAndJoin()
+            poll?.cancelAndJoin()
+            closeQuietly(broken)
+        }
+        currentCoroutineContext().ensureActive()
+        failSession(message)
+    }
+
     // ---------------------------------------------------------------- auto-escaneo
 
     /**
@@ -345,31 +455,55 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
      */
     fun startScan(showTab: Boolean = true) {
         val current = session
-        if (current == null) {
-            _core.update { it.copy(error = "Conecta primero con el coche (ajustes de conexión) para escanear.") }
+        if (current == null || _core.value.connection != ConnectionStatus.CONECTADO) {
+            _core.update { it.scanRejected(showTab) }
             return
         }
         if (scanJob?.isActive == true) return
+        // El auto-escaneo lo relee todo: una relectura a medias sobra y se quedaria esperando hasta que acabase.
+        rereadJob?.cancel()
+        scanCount++
+        // Antes de lanzar la corrutina: llamada desde otra, empieza mas tarde y el bucle en vivo ya debe estar en pausa.
+        _core.update {
+            it.copy(
+                scanning = true,
+                scanProgress = 0,
+                scanError = null,
+                scanHint = null,
+                rereadNotice = null,
+                loadingSnapshot = false,
+                tab = if (showTab) AppTab.ESCANEO else it.tab,
+            )
+        }
         scanJob = viewModelScope.launch {
-            _core.update { it.copy(scanning = true, scanProgress = 0, tab = if (showTab) AppTab.ESCANEO else it.tab) }
             try {
                 val entries = current.scanEcus { percent -> _core.update { it.copy(scanProgress = percent) } }
                 // El resultado del escaneo (que puede tardar minutos) se publica ya: no depende de la relectura.
-                _core.update { it.copy(scanEntries = entries, scanProgress = 100) }
+                _core.update {
+                    it.copy(scanEntries = entries, scanProgress = 100, lastScanAtMillis = System.currentTimeMillis())
+                }
                 val refreshed = refreshSnapshot(current)
                 if (refreshed != null) live.update(refreshed.readings)
+                val now = System.currentTimeMillis()
                 _core.update {
                     it.copy(
                         // Una relectura vacia (el coche no contesto) no borra la foto buena anterior.
                         snapshot = refreshed ?: it.snapshot,
+                        // Las lecturas en vivo anteriores al escaneo que hayan caducado desaparecen aqui.
+                        live = live.toUiState(),
                         scanning = false,
-                        lastScanAtMillis = System.currentTimeMillis(),
+                        rereadNotice = null,
+                        lastScanAtMillis = now,
+                        lastReadAtMillis = if (refreshed != null) now else it.lastReadAtMillis,
                     )
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
-                _core.update { it.copy(scanning = false, error = e.message ?: "El auto-escaneo falló.") }
+                currentCoroutineContext().ensureActive()
+                _core.update {
+                    it.copy(scanning = false, scanError = userMessage(e), rereadNotice = null, live = live.toUiState())
+                }
             }
         }
     }

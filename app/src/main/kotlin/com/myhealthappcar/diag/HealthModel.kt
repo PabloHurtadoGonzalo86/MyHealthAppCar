@@ -21,9 +21,16 @@ data class ObdSnapshot(
     val permanent: List<Dtc>? = null,
     val vin: String? = null,
 ) {
-    /** Hay algun dato de diagnostico (codigos o estado de monitores) sobre el que calcular salud. */
+    /**
+     * Hay datos sobre los que calcular salud: la lista de almacenados, el estado de monitores o algun codigo pendiente o
+     * permanente. Dos listas secundarias vacias, sin lo demas, no prueban que el coche este bien.
+     */
     val hasDiagnosticData: Boolean
-        get() = stored != null || pending != null || permanent != null || readiness != null
+        get() = stored != null || readiness != null || !pending.isNullOrEmpty() || !permanent.isNullOrEmpty()
+
+    /** Alguna de las cuatro lecturas de diagnostico contesto, aunque fuera con una lista vacia. */
+    val hasDiagnosticAnswer: Boolean
+        get() = readiness != null || stored != null || pending != null || permanent != null
 }
 
 /** Resultado de la puntuacion orientativa. [score] es null cuando no hay datos que puntuar. */
@@ -45,6 +52,10 @@ data class ScoreResult(val score: Int?, val level: HealthLevel, val label: Strin
  * (P04xx emisiones, P07xx-P09xx transmision, P0Axx propulsion hibrida; resto de P = motor), C = chasis (frenos/ABS)
  * y B = carroceria (airbags/SRS). Un sistema sin ningun dato real se muestra "sin datos": nunca se da por sano
  * algo que no se ha podido verificar.
+ *
+ * Motor, Transmision, Emisiones y Bateria hibrida solo pueden salir en OK si el coche contesto a la lista de codigos
+ * almacenados (servicio 03); sin ella quedan "sin datos", mostrando aun el valor medido (°C, %) si lo hay. La
+ * puntuacion solo se calcula cuando [ObdSnapshot.hasDiagnosticData].
  */
 object HealthModel {
     private const val MIL_PENALTY = 25
@@ -114,7 +125,7 @@ object HealthModel {
     fun systems(snapshot: ObdSnapshot): List<SystemCard> = listOf(
         batteryCard(snapshot),
         engineCard(snapshot),
-        codeCard(SystemId.TRANSMISION, "Transmisión eCVT", snapshot, observed = snapshot.hasDiagnosticData),
+        codeCard(SystemId.TRANSMISION, "Transmisión eCVT", snapshot, observed = snapshot.stored != null),
         codeCard(SystemId.FRENOS_ABS, "Frenos y ABS", snapshot, observed = false),
         codeCard(SystemId.AIRBAGS_SRS, "Airbags SRS", snapshot, observed = false),
         emissionsCard(snapshot),
@@ -148,8 +159,12 @@ object HealthModel {
         val codes = codeCard(SystemId.BATERIA_HIBRIDA, title, snapshot, observed = false)
         if (codes.level == HealthLevel.FALLO || codes.level == HealthLevel.ATENCION) return codes
         val remaining = snapshot.readings[PID_HYBRID_BATTERY] ?: return codes
-        return SystemCard(SystemId.BATERIA_HIBRIDA, title, HealthLevel.OK, "${remaining.value.toInt()} %")
+        return SystemCard(SystemId.BATERIA_HIBRIDA, title, levelWithoutFaults(snapshot), "${remaining.value.toInt()} %")
     }
+
+    /** Sin fallos conocidos solo se puede decir OK si el coche contesto a la lista de codigos almacenados. */
+    private fun levelWithoutFaults(snapshot: ObdSnapshot): HealthLevel =
+        if (snapshot.stored != null) HealthLevel.OK else HealthLevel.SIN_DATOS
 
     private fun engineCard(snapshot: ObdSnapshot): SystemCard {
         val title = "Motor 1.5"
@@ -157,16 +172,19 @@ object HealthModel {
         if (codes.level == HealthLevel.FALLO || codes.level == HealthLevel.ATENCION) return codes
         val coolant = snapshot.readings[PID_COOLANT]
         return when {
-            coolant != null -> SystemCard(SystemId.MOTOR, title, HealthLevel.OK, "${coolant.value.toInt()} °C")
-            snapshot.hasDiagnosticData -> SystemCard(SystemId.MOTOR, title, HealthLevel.OK, faultsText(0))
+            coolant != null ->
+                SystemCard(SystemId.MOTOR, title, levelWithoutFaults(snapshot), "${coolant.value.toInt()} °C")
+            snapshot.stored != null -> SystemCard(SystemId.MOTOR, title, HealthLevel.OK, faultsText(0))
             else -> codes
         }
     }
 
     private fun emissionsCard(snapshot: ObdSnapshot): SystemCard {
         val title = "Emisiones"
-        val codes = codeCard(SystemId.EMISIONES, title, snapshot, observed = snapshot.hasDiagnosticData)
-        if (codes.level == HealthLevel.OK && snapshot.readiness?.milOn == true) {
+        val codes = codeCard(SystemId.EMISIONES, title, snapshot, observed = snapshot.stored != null)
+        // El testigo MIL encendido es un dato leido: se muestra aunque la lista de almacenados no haya contestado.
+        val withoutCodes = codes.level == HealthLevel.OK || codes.level == HealthLevel.SIN_DATOS
+        if (withoutCodes && snapshot.readiness?.milOn == true) {
             return SystemCard(SystemId.EMISIONES, title, HealthLevel.ATENCION, "MIL encendido")
         }
         return codes

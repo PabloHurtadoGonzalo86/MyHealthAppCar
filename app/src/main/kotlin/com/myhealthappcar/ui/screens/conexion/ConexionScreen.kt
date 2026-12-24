@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.rememberScrollState
@@ -106,7 +107,8 @@ private const val MONO_11_NORMAL_LINE_HEIGHT = 14f / 11f
  *
  * Insets: el HTML reserva 54px arriba (`.status-spacer`) como barra de estado simulada. En dispositivo real se usa el
  * inset real (`WindowInsets.statusBars` + recorte de pantalla); en `@Preview` vale 0, de modo que el marco de la vista
- * previa ([DesignPreviewFrame]) pone los 54dp. Abajo se suma la barra de navegación al `padding-bottom: 32px`.
+ * previa ([DesignPreviewFrame]) pone los 54dp. Abajo, fuera de la zona con scroll, se reserva el hueco de la barra de
+ * navegación: así los botones y la nota nunca quedan dibujados debajo de ella.
  *
  * Botones Conectar / Desconectar: el diseño los muestra siempre los dos, con el mismo aspecto; ambos llaman a
  * [onConnectToggle]. «Desconectar» solo responde si [ConexionUiState.status] no es `DESCONECTADO`, y «Conectar» solo si
@@ -141,7 +143,6 @@ fun ConexionScreen(
                     .weight(1f)
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
                     .padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
@@ -185,6 +186,7 @@ fun ConexionScreen(
                     style = ReadonlyNoteStyle,
                 )
             }
+            Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
         }
     }
 }
