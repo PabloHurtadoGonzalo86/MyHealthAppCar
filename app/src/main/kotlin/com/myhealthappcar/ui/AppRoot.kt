@@ -1,5 +1,6 @@
 package com.myhealthappcar.ui
 
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.BackHandler
@@ -16,8 +17,10 @@ import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.myhealthappcar.data.bluetooth.missingTripPermissions
 import com.myhealthappcar.data.bluetooth.requiredBluetoothPermissions
 import com.myhealthappcar.ui.model.AppTab
+import com.myhealthappcar.ui.model.ConnectionStatus
 import com.myhealthappcar.ui.screens.conexion.ConexionScreen
 import com.myhealthappcar.ui.screens.envivo.EnVivoScreen
 import com.myhealthappcar.ui.screens.escaneo.EscaneoScreen
@@ -41,6 +44,22 @@ fun AppRoot(viewModel: HealthViewModel) {
     }
     val requestPermissions = { permissionLauncher.launch(requiredBluetoothPermissions().toTypedArray()) }
 
+    // Al conectar con el coche real se piden una vez los permisos opcionales del viaje; se conecta aunque se nieguen.
+    var tripPermissionsAsked by rememberSaveable { mutableStateOf(false) }
+    val tripPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        viewModel.connect()
+    }
+    val connectToggle = {
+        val connecting = !core.demoMode && core.permissionGranted && core.connection == ConnectionStatus.DESCONECTADO
+        val missing = if (connecting && !tripPermissionsAsked) context.missingTripPermissions() else emptyList()
+        if (missing.isEmpty()) {
+            viewModel.connectToggle()
+        } else {
+            tripPermissionsAsked = true
+            tripPermissionLauncher.launch(missing.toTypedArray())
+        }
+    }
+
     // Un auto-escaneo tarda alrededor de un minuto: si la pantalla se apaga, Android puede congelar la app.
     val view = LocalView.current
     if (core.scanning) {
@@ -53,14 +72,16 @@ fun AppRoot(viewModel: HealthViewModel) {
     MyHealthTheme {
         if (showConnection) {
             BackHandler { showConnection = false }
+            val telemetry by viewModel.telemetryStatus.collectAsStateWithLifecycle()
             ConexionScreen(
-                state = core.conexionState(System.currentTimeMillis()),
+                state = core.conexionState(System.currentTimeMillis(), telemetry = telemetry),
                 onBack = { showConnection = false },
                 onToggleDemo = viewModel::setDemoMode,
                 onSearch = { if (core.permissionGranted) viewModel.searchAdapters() else requestPermissions() },
                 onSelectAdapter = viewModel::selectAdapter,
-                onConnectToggle = viewModel::connectToggle,
+                onConnectToggle = connectToggle,
                 onGrantPermission = { requestPermissions() },
+                onPasteServer = { viewModel.setTelemetryServer(clipboardText(context)) },
             )
         } else {
             val now = System.currentTimeMillis()
@@ -90,6 +111,11 @@ fun AppRoot(viewModel: HealthViewModel) {
             }
         }
     }
+}
+
+private fun clipboardText(context: Context): String {
+    val clip = context.getSystemService(ClipboardManager::class.java).primaryClip ?: return ""
+    return if (clip.itemCount > 0) clip.getItemAt(0).coerceToText(context).toString() else ""
 }
 
 private fun shareReport(context: Context, text: String) {

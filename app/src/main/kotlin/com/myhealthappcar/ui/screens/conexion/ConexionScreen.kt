@@ -123,6 +123,7 @@ fun ConexionScreen(
     onSelectAdapter: (String) -> Unit,
     onConnectToggle: () -> Unit,
     onGrantPermission: () -> Unit,
+    onPasteServer: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Box(
@@ -178,6 +179,13 @@ fun ConexionScreen(
                         height = 48.dp,
                         fontSize = 14f,
                         enabled = state.status == ConnectionStatus.DESCONECTADO && state.canConnect,
+                    )
+                }
+                if (state.serverSetup) {
+                    OutlineButton(
+                        text = stringResource(R.string.trip_paste_server),
+                        icon = null,
+                        onClick = onPasteServer,
                     )
                 }
                 BasicText(
@@ -920,6 +928,7 @@ private fun ConexionScreenPreview() {
             onSelectAdapter = {},
             onConnectToggle = {},
             onGrantPermission = {},
+            onPasteServer = {},
         )
     }
 }
@@ -937,6 +946,7 @@ private fun ConexionScreenDisconnectedPreview() {
             onSelectAdapter = {},
             onConnectToggle = {},
             onGrantPermission = {},
+            onPasteServer = {},
         )
     }
 }

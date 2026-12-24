@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.io.IOException
+import java.util.UUID
 
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
 
@@ -24,14 +25,19 @@ data class Settings(
     val lastAdapterKind: String? = null,
 )
 
-/** Persistencia local con DataStore Preferences. No guarda datos del coche ni identificadores personales. */
+/**
+ * Persistencia local con DataStore Preferences. No guarda datos del coche. El enlace del servidor lleva un token: se
+ * queda en el almacenamiento privado de la app, que no entra en las copias de seguridad.
+ */
 class SettingsStore(context: Context) {
     private val store = context.applicationContext.settingsDataStore
 
-    val settings: Flow<Settings> = store.data.catch { error ->
+    private val safePreferences: Flow<Preferences> = store.data.catch { error ->
         // Si el fichero no se puede leer se usan los valores por defecto (modo demo) en vez de tumbar la app.
         if (error is IOException) emit(emptyPreferences()) else throw error
-    }.map { prefs ->
+    }
+
+    val settings: Flow<Settings> = safePreferences.map { prefs ->
         Settings(
             demoMode = prefs[DEMO_MODE] ?: true,
             lastAdapterAddress = prefs[LAST_ADAPTER],
@@ -52,9 +58,26 @@ class SettingsStore(context: Context) {
         }
     }
 
+    /** Enlace `https://host/ruta#token` del servidor de viajes; null si no se ha configurado. */
+    suspend fun telemetryLink(): String? = safePreferences.first()[TELEMETRY_LINK]
+
+    suspend fun setTelemetryLink(link: String) {
+        store.edit { it[TELEMETRY_LINK] = link }
+    }
+
+    /** Identificador aleatorio de esta instalacion; se crea la primera vez que hace falta. */
+    suspend fun deviceId(): String {
+        val saved = store.edit { prefs ->
+            if (prefs[DEVICE_ID] == null) prefs[DEVICE_ID] = UUID.randomUUID().toString()
+        }
+        return checkNotNull(saved[DEVICE_ID])
+    }
+
     private companion object {
         val DEMO_MODE = booleanPreferencesKey("demo_mode")
         val LAST_ADAPTER = stringPreferencesKey("last_adapter_address")
+        val TELEMETRY_LINK = stringPreferencesKey("telemetry_link")
+        val DEVICE_ID = stringPreferencesKey("device_id")
         val LAST_ADAPTER_KIND = stringPreferencesKey("last_adapter_kind")
     }
 }

@@ -24,6 +24,7 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
+        if (selfTestRequested()) viewModel.startSelfTest()
         setContent {
             if (preview != null) DesignPreviewRoot(screen = preview) else AppRoot(viewModel)
         }
@@ -46,7 +47,14 @@ class MainActivity : ComponentActivity() {
         return if (debuggable) intent.getStringExtra(EXTRA_DESIGN_PREVIEW) else null
     }
 
+    /** Solo en builds depurables: `--ez trip_selftest true` graba un viaje simulado que nunca se envia. */
+    private fun selfTestRequested(): Boolean {
+        val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        return debuggable && intent.getBooleanExtra(EXTRA_TRIP_SELFTEST, false)
+    }
+
     private companion object {
+        const val EXTRA_TRIP_SELFTEST = "trip_selftest"
         const val EXTRA_DESIGN_PREVIEW = "design_preview"
     }
 }

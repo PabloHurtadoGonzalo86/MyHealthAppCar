@@ -3,6 +3,7 @@ package com.myhealthappcar.ui
 import com.myhealthappcar.data.bluetooth.AdapterCandidate
 import com.myhealthappcar.data.bluetooth.AdapterKind
 import com.myhealthappcar.diag.UiMapper
+import com.myhealthappcar.telemetry.TelemetryStatus
 import com.myhealthappcar.ui.model.AdapterRow
 import com.myhealthappcar.ui.model.AdapterTransport
 import com.myhealthappcar.ui.model.ConexionUiState
@@ -50,7 +51,11 @@ fun AppCore.fallosState(): FallosUiState = UiMapper
     .fallos(snapshot, dtcKind, loadingSnapshot, connected = connection == ConnectionStatus.CONECTADO)
     .copy(notice = rereadNotice ?: error.takeIf { connection == ConnectionStatus.DESCONECTADO })
 
-fun AppCore.conexionState(nowMillis: Long, zone: ZoneId = ZoneId.systemDefault()): ConexionUiState {
+fun AppCore.conexionState(
+    nowMillis: Long,
+    zone: ZoneId = ZoneId.systemDefault(),
+    telemetry: TelemetryStatus = TelemetryStatus(),
+): ConexionUiState {
     val statusText = when (connection) {
         ConnectionStatus.CONECTADO -> "Conectado"
         ConnectionStatus.CONECTANDO -> "Conectando…"
@@ -63,6 +68,7 @@ fun AppCore.conexionState(nowMillis: Long, zone: ZoneId = ZoneId.systemDefault()
         val lastContact = lastContactMillis?.let { UiMapper.whenText(it, nowMillis, zone) }
         add(ConnectionDetail("Último contacto", lastContact ?: NO_VALUE))
         error?.let { add(ConnectionDetail("Último error", it)) }
+        if (!demoMode) addAll(tripDetails(telemetry, serverLinkRejected, nowMillis, zone))
     }
     return ConexionUiState(
         topBar = topBarState(),
@@ -73,7 +79,33 @@ fun AppCore.conexionState(nowMillis: Long, zone: ZoneId = ZoneId.systemDefault()
         status = connection,
         details = details,
         canConnect = connection != ConnectionStatus.DESCONECTADO || demoMode || selectedAddress != null,
+        serverSetup = !demoMode,
     )
+}
+
+private fun tripDetails(
+    telemetry: TelemetryStatus,
+    linkRejected: Boolean,
+    nowMillis: Long,
+    zone: ZoneId,
+): List<ConnectionDetail> = buildList {
+    val state = when {
+        telemetry.recording -> "Grabando · ${telemetry.events} datos"
+        telemetry.events > 0 -> "Terminado · ${telemetry.events} datos"
+        else -> NO_VALUE
+    }
+    add(ConnectionDetail("Viaje", state))
+    val server = when {
+        linkRejected -> "El enlace pegado no es válido"
+        telemetry.serverHost == null -> "Sin configurar"
+        else -> telemetry.serverHost
+    }
+    add(ConnectionDetail("Servidor", server))
+    if (telemetry.pendingSegments > 0) {
+        add(ConnectionDetail("Pendiente de enviar", "${telemetry.pendingSegments} bloques"))
+    }
+    telemetry.lastUploadMillis?.let { add(ConnectionDetail("Último envío", UiMapper.whenText(it, nowMillis, zone))) }
+    telemetry.problem?.let { add(ConnectionDetail("Aviso", it)) }
 }
 
 private fun AdapterCandidate.toRow(selectedAddress: String?): AdapterRow = AdapterRow(
