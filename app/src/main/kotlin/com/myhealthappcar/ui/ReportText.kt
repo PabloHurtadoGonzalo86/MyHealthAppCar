@@ -32,7 +32,8 @@ fun AppCore.reportText(nowMillis: Long): String = buildString {
         scan.notice?.let { appendLine(it) }
         scan.rows.forEach { row ->
             val state = when (row.status) {
-                EcuStatus.RESPONDIO -> row.faultCount?.let { "respondió, ${codeCount(it)}" } ?: "respondió"
+                EcuStatus.RESPONDIO -> row.faultCount?.let { "respondió, ${codeCount(it)}" } 
+                    ?: if (row.codesUnread) "respondió, códigos sin leer" else "respondió"
                 EcuStatus.SIN_RESPUESTA -> "sin respuesta"
                 EcuStatus.NO_VERIFICADO -> "no verificado (fuera del alcance de OBD estándar)"
             }

@@ -20,7 +20,7 @@ class DiagnosticsSessionTest {
         override suspend fun open() = Unit
 
         override suspend fun send(command: String) {
-            pending = answers[command] ?: "NO DATA\r\r"
+            pending = answers[command] ?: if (command.startsWith("AT")) "OK\r\r" else "NO DATA\r\r"
         }
 
         override suspend fun readResponse(timeoutMs: Long): String = pending
@@ -79,6 +79,27 @@ class DiagnosticsSessionTest {
         assertEquals(listOf("P0303"), fresh.pending?.map { it.code })
         assertEquals(listOf("P0300"), fresh.permanent?.map { it.code })
         assertEquals(true, fresh.readiness?.milOn)
+    }
+
+    /** Una lista larga (varias tramas) que se queda a medias no puede pasar por una centralita sin fallos. */
+    @Test
+    fun aTruncatedUdsListOnTwentyNineBitIsUnreadAndNeverAllInOrder() = runTest {
+        val answers = mapOf(
+            "ATZ" to "ELM327 v2.3\r\r",
+            "0100" to "18 DA F1 10 06 41 00 80 00 00 00 00\r\r",
+            "ATDPN" to "A7\r\r",
+            "ATDP" to "AUTO, ISO 15765-4 (CAN 29/500)\r\r",
+            "3E00" to "18 DA F1 28 02 7E 00 00 00 00 00 00\r\r",
+            "1902FF" to "18 DA F1 28 10 0B 59 02 FF 92 34 00\r\r", // falta la trama siguiente
+            "03" to "18 DA F1 10 02 43 00 00 00 00 00 00\r\r",
+            "07" to "18 DA F1 10 02 47 00 00 00 00 00 00\r\r",
+        )
+        val session = DiagnosticsSession(ObdClient(FakeTransport(answers)))
+        session.connect()
+        val entries = session.scanEcus {}
+        assertEquals(listOf(0x18DA10F1 to false, 0x18DA28F1 to true), entries.map { it.info.address.requestId to it.codesUnread })
+        val snapshot = checkNotNull(session.readCodes(ObdSnapshot()))
+        assertEquals("Sin códigos almacenados", HealthModel.score(snapshot, entries).label)
     }
 
     @Test

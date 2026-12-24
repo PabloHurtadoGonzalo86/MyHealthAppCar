@@ -248,7 +248,8 @@ private fun ecuStateLook(row: EcuRow): EcuStateLook = when (row.status) {
     EcuStatus.RESPONDIO -> {
         val faults = row.faultCount
         if (faults == null) {
-            EcuStateLook(stringResource(R.string.escaneo_ecu_responded_unknown_count), AppColors.InkMuted, AppColors.SurfaceRaised)
+            val text = if (row.codesUnread) R.string.escaneo_ecu_codes_unread else R.string.escaneo_ecu_responded_unknown_count
+            EcuStateLook(stringResource(text), AppColors.InkMuted, AppColors.SurfaceRaised)
         } else {
             val text = pluralStringResource(R.plurals.escaneo_ecu_responded, faults, faults)
             when {

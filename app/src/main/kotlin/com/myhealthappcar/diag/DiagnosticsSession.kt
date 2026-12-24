@@ -11,7 +11,10 @@ import com.myhealthappcar.obd.UdsDtcResult
 import com.myhealthappcar.obd.UdsDtcStatusBit
 
 /** Una centralita encontrada por el auto-escaneo y, si contesto a UDS, cuantos codigos almacena. */
-data class EcuScanEntry(val info: EcuInfo, val udsFaultCount: Int?)
+data class EcuScanEntry(val info: EcuInfo, val udsFaultCount: Int?) {
+    /** Contesta a UDS, pero su lista de codigos no se pudo leer o interpretar: no se sabe si tiene fallos. */
+    val codesUnread: Boolean get() = info.respondedToUds && udsFaultCount == null
+}
 
 /** Bits del byte de estado UDS que significan que hay un fallo. */
 private val FAULT_STATUS_MASK =

@@ -45,8 +45,14 @@ data class ResumenUiState(
 
 enum class EcuStatus { RESPONDIO, SIN_RESPUESTA, NO_VERIFICADO }
 
-/** [address] ya formateado: "CAN 0x7E0". [faultCount] solo con sentido si status == RESPONDIO. */
-data class EcuRow(val name: String, val address: String, val status: EcuStatus, val faultCount: Int?)
+/** [address] ya formateado: "CAN 0x7E0". [faultCount] y [codesUnread] solo con sentido si status == RESPONDIO. */
+data class EcuRow(
+    val name: String,
+    val address: String,
+    val status: EcuStatus,
+    val faultCount: Int?,
+    val codesUnread: Boolean = false,
+)
 
 /** [notice]: aviso que el usuario debe ver; [footnote]: aclaracion sobre lo que se lista. */
 data class EscaneoUiState(

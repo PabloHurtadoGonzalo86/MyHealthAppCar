@@ -60,7 +60,7 @@ data class ScoreResult(val score: Int?, val level: HealthLevel, val label: Strin
  * Motor, Transmision, Emisiones y Bateria hibrida solo pueden salir en OK si el coche contesto a la lista de codigos
  * almacenados (servicio 03); sin ella quedan "sin datos", mostrando aun el valor medido (°C, %) si lo hay. La
  * puntuacion solo se calcula cuando [ObdSnapshot.hasDiagnosticData] o el auto-escaneo encontro fallos. "Todo en orden"
- * exige ademas que contestara la lista de pendientes.
+ * exige ademas que contestara la lista de pendientes y que el auto-escaneo no dejara centralitas con codigos sin leer.
  */
 object HealthModel {
     private const val MIL_PENALTY = 25
@@ -114,7 +114,8 @@ object HealthModel {
         score -= minOf(storedCount * STORED_PENALTY, STORED_CAP)
         score -= minOf(pendingCount * PENDING_PENALTY, PENDING_CAP)
         score -= minOf(permanentCount * PERMANENT_PENALTY, PERMANENT_CAP)
-        if (score == 100) score -= minOf(faultyEcus * SCANNED_ECU_PENALTY, SCANNED_ECU_CAP)
+        val onlyScannedFaults = score == 100 && faultyEcus > 0
+        if (onlyScannedFaults) score -= minOf(faultyEcus * SCANNED_ECU_PENALTY, SCANNED_ECU_CAP)
         score = score.coerceAtLeast(0)
 
         val level = when {
@@ -122,9 +123,10 @@ object HealthModel {
             score < 100 -> HealthLevel.ATENCION
             else -> HealthLevel.OK
         }
+        val unread = scanEntries.orEmpty().any { it.codesUnread }
         val label = when (level) {
-            HealthLevel.OK -> if (snapshot.pending != null) "Todo en orden" else "Sin códigos almacenados"
-            HealthLevel.ATENCION -> "Requiere atención"
+            HealthLevel.OK -> if (snapshot.pending != null && !unread) "Todo en orden" else "Sin códigos almacenados"
+            HealthLevel.ATENCION -> if (onlyScannedFaults) "Fallos en el auto-escaneo" else "Requiere atención"
             HealthLevel.FALLO -> "Fallos detectados"
             HealthLevel.SIN_DATOS -> "Sin datos"
         }

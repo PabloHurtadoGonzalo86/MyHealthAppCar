@@ -7,6 +7,7 @@
         <item quantity="other">Respondió · %d fallos</item>
     </plurals>
     <string name="escaneo_ecu_responded_unknown_count">Respondió</string>
+    <string name="escaneo_ecu_codes_unread">Códigos sin leer</string>
     <string name="escaneo_ecu_no_response">Sin respuesta</string>
     <string name="escaneo_ecu_unverified">No verificado</string>
 

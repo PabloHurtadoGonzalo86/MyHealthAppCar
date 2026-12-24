@@ -155,6 +155,18 @@ class HealthModelTest {
     }
 
     @Test
+    fun theLabelSaysWhenTheFaultsComeOnlyFromTheScan() {
+        assertEquals("Fallos en el auto-escaneo", HealthModel.score(clean, listOf(scanned(1))).label)
+        assertEquals("Requiere atención", HealthModel.score(clean.copy(stored = listOf(dtc("P0300"))), listOf(scanned(1))).label)
+    }
+
+    @Test
+    fun anEcuWhoseCodesCouldNotBeReadIsNotAllInOrder() {
+        assertEquals("Todo en orden", HealthModel.score(clean, listOf(scanned(0))).label)
+        assertEquals("Sin códigos almacenados", HealthModel.score(clean, listOf(scanned(0), scanned(null))).label)
+    }
+
+    @Test
     fun aScanWithoutFaultsChangesNothing() {
         assertEquals(100, HealthModel.score(clean, listOf(scanned(0), scanned(null))).score)
         assertNull(HealthModel.score(ObdSnapshot(), listOf(scanned(0))).score)

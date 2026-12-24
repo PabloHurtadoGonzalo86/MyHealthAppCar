@@ -117,6 +117,7 @@ object UiMapper {
                     address = "CAN 0x%03X".format(entry.info.address.requestId),
                     status = EcuStatus.RESPONDIO,
                     faultCount = entry.udsFaultCount,
+                    codesUnread = entry.codesUnread,
                 )
             } + UnverifiedSystem.entries.filter { it !in replaced }
                 .map { EcuRow(it.label, "—", EcuStatus.NO_VERIFICADO, null) }
