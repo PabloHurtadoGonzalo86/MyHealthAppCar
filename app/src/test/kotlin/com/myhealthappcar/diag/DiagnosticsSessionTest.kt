@@ -58,6 +58,19 @@ class DiagnosticsSessionTest {
     }
 
     @Test
+    fun anEmptyListThatContradictsTheCodeCountIsNotTrusted() = runTest {
+        val answers = mapOf(
+            "0101" to "7E8 06 41 01 02 07 00 00 00\r\r", // testigo apagado, 2 codigos
+            "03" to "7E8 02 43 00 00 00 00 00 00\r\r",
+            "07" to "7E8 02 47 00 00 00 00 00 00\r\r",
+        )
+        val fresh = checkNotNull(DiagnosticsSession(ObdClient(FakeTransport(answers))).readCodes(ObdSnapshot()))
+        assertEquals(2, fresh.readiness?.dtcCount)
+        assertNull(fresh.stored)
+        assertEquals(80, HealthModel.score(fresh).score)
+    }
+
+    @Test
     fun readCodesReadsReadinessAndTheThreeLists() = runTest {
         val session = DiagnosticsSession(ObdClient(SimulatedElmTransport(SimulatedScenario.WITH_SAMPLE_FAULTS)))
         session.connect()

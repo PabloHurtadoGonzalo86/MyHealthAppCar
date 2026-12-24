@@ -47,6 +47,8 @@ data class ScoreResult(val score: Int?, val level: HealthLevel, val label: Strin
  *  - 10  por cada codigo almacenado (servicio 03), maximo 40
  *  -  4  por cada codigo pendiente (servicio 07) que no este ya almacenado, maximo 12
  *  - 10  por cada codigo permanente (servicio 0A) que no este ya almacenado, maximo 20
+ *  - 10  por cada centralita con fallos en el auto-escaneo (UDS), maximo 30, solo si lo anterior no resta nada: asi un
+ *        mismo fallo no cuenta dos veces
  * ```
  *
  * Nivel: FALLO si la puntuacion es menor de 60; ATENCION si hay cualquier codigo almacenado/permanente, MIL
@@ -57,7 +59,8 @@ data class ScoreResult(val score: Int?, val level: HealthLevel, val label: Strin
  *
  * Motor, Transmision, Emisiones y Bateria hibrida solo pueden salir en OK si el coche contesto a la lista de codigos
  * almacenados (servicio 03); sin ella quedan "sin datos", mostrando aun el valor medido (°C, %) si lo hay. La
- * puntuacion solo se calcula cuando [ObdSnapshot.hasDiagnosticData].
+ * puntuacion solo se calcula cuando [ObdSnapshot.hasDiagnosticData] o el auto-escaneo encontro fallos. "Todo en orden"
+ * exige ademas que contestara la lista de pendientes.
  */
 object HealthModel {
     private const val MIL_PENALTY = 25
@@ -67,6 +70,8 @@ object HealthModel {
     private const val PENDING_CAP = 12
     private const val PERMANENT_PENALTY = 10
     private const val PERMANENT_CAP = 20
+    private const val SCANNED_ECU_PENALTY = 10
+    private const val SCANNED_ECU_CAP = 30
     private const val FAILURE_BELOW = 60
 
     private const val PID_COOLANT = 0x05
@@ -93,8 +98,10 @@ object HealthModel {
         }
     }
 
-    fun score(snapshot: ObdSnapshot): ScoreResult {
-        if (!snapshot.hasDiagnosticData) return ScoreResult(null, HealthLevel.SIN_DATOS, "Sin datos")
+    /** [scanEntries]: resultado del ultimo auto-escaneo, si lo hay. */
+    fun score(snapshot: ObdSnapshot, scanEntries: List<EcuScanEntry>? = null): ScoreResult {
+        val faultyEcus = scanEntries.orEmpty().count { (it.udsFaultCount ?: 0) > 0 }
+        if (!snapshot.hasDiagnosticData && faultyEcus == 0) return ScoreResult(null, HealthLevel.SIN_DATOS, "Sin datos")
         val stored = snapshot.stored.orEmpty()
         val storedCodes = stored.mapTo(HashSet()) { it.code }
         val storedCount = if (snapshot.stored == null) snapshot.readiness?.dtcCount ?: 0 else stored.size
@@ -107,15 +114,16 @@ object HealthModel {
         score -= minOf(storedCount * STORED_PENALTY, STORED_CAP)
         score -= minOf(pendingCount * PENDING_PENALTY, PENDING_CAP)
         score -= minOf(permanentCount * PERMANENT_PENALTY, PERMANENT_CAP)
+        if (score == 100) score -= minOf(faultyEcus * SCANNED_ECU_PENALTY, SCANNED_ECU_CAP)
         score = score.coerceAtLeast(0)
 
         val level = when {
             score < FAILURE_BELOW -> HealthLevel.FALLO
-            milOn || storedCount > 0 || permanentCount > 0 || pendingCount > 0 -> HealthLevel.ATENCION
+            score < 100 -> HealthLevel.ATENCION
             else -> HealthLevel.OK
         }
         val label = when (level) {
-            HealthLevel.OK -> "Todo en orden"
+            HealthLevel.OK -> if (snapshot.pending != null) "Todo en orden" else "Sin códigos almacenados"
             HealthLevel.ATENCION -> "Requiere atención"
             HealthLevel.FALLO -> "Fallos detectados"
             HealthLevel.SIN_DATOS -> "Sin datos"

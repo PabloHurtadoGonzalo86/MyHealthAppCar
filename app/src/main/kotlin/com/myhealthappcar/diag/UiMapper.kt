@@ -46,8 +46,9 @@ object UiMapper {
         lastReadAtMillis: Long?,
         scanning: Boolean,
         nowMillis: Long,
+        scanEntries: List<EcuScanEntry>? = null,
     ): ResumenUiState {
-        val score = HealthModel.score(snapshot)
+        val score = HealthModel.score(snapshot, scanEntries)
         val odometer = snapshot.readings[PID_ODOMETER]?.let { "${LiveTracker.format(it.value, 0)} km" }
         return ResumenUiState(
             score = score.score,
@@ -61,8 +62,8 @@ object UiMapper {
     }
 
     /**
-     * Lo mas reciente entre el ultimo auto-escaneo terminado y la ultima lectura del coche; con la misma hora gana el
-     * escaneo.
+     * De cuando son los datos del Resumen: del ultimo auto-escaneo si termino releyendo el coche (misma hora) o, si no,
+     * de la ultima lectura. Un escaneo que no pudo releerlo no pone su hora a datos anteriores.
      */
     fun lastScanText(
         lastScanAtMillis: Long?,
@@ -70,7 +71,7 @@ object UiMapper {
         nowMillis: Long,
         zone: ZoneId = ZoneId.systemDefault(),
     ): String = when {
-        lastScanAtMillis != null && (lastReadAtMillis == null || lastScanAtMillis >= lastReadAtMillis) ->
+        lastScanAtMillis != null && (lastReadAtMillis == null || lastScanAtMillis == lastReadAtMillis) ->
             "Último escaneo · ${whenText(lastScanAtMillis, nowMillis, zone)}"
         lastReadAtMillis != null -> "Última lectura · ${whenText(lastReadAtMillis, nowMillis, zone)}"
         else -> "Sin escanear todavía"

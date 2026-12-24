@@ -27,7 +27,7 @@ private const val ADDRESS_TAIL = 5
 fun AppCore.topBarState(): TopBarState = UiMapper.topBar(connection, demoMode)
 
 fun AppCore.resumenState(nowMillis: Long): ResumenUiState =
-    UiMapper.resumen(snapshot, lastScanAtMillis, lastReadAtMillis, scanning, nowMillis)
+    UiMapper.resumen(snapshot, lastScanAtMillis, lastReadAtMillis, scanning, nowMillis, scanEntries)
 
 fun AppCore.escaneoState(): EscaneoUiState {
     val state = UiMapper.escaneo(scanEntries, scanning, scanProgress, failed = scanError != null)

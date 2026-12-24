@@ -15,7 +15,7 @@ fun AppCore.reportText(nowMillis: Long): String = buildString {
     if (demoMode) appendLine("¡DATOS SIMULADOS (modo demo)! No describen ningún coche real.")
     appendLine(UiMapper.lastScanText(lastScanAtMillis, lastReadAtMillis, nowMillis))
     snapshot.vin?.let { appendLine("VIN: $it") }
-    val score = HealthModel.score(snapshot)
+    val score = HealthModel.score(snapshot, scanEntries)
     appendLine("Salud orientativa: ${score.score?.let { "$it / 100" } ?: "—"} (${score.label})")
     appendLine()
     appendLine("Sistemas:")

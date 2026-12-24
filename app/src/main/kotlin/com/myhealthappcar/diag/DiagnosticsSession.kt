@@ -58,7 +58,9 @@ class DiagnosticsSession(private val client: ObdClient) {
 
     private suspend fun withFreshCodes(base: ObdSnapshot): ObdSnapshot {
         val readiness = attempt { client.readiness() }
+        // Una lista vacia que contradice el numero de codigos del PID 01 no es fiable: se trata como no leida.
         val stored = attempt { client.readDtcReport(DtcKind.STORED) }?.dtcs
+            ?.takeUnless { it.isEmpty() && (readiness?.dtcCount ?: 0) > 0 }
         val pending = attempt { client.readDtcReport(DtcKind.PENDING) }?.dtcs
         val permanent = attempt { client.readDtcReport(DtcKind.PERMANENT) }?.dtcs
         return base.copy(readiness = readiness, stored = stored, pending = pending, permanent = permanent)

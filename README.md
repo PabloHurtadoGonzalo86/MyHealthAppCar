@@ -10,7 +10,7 @@ resumen con puntuación, auto-escaneo de centralitas, datos en vivo y códigos d
 - Android Auto **no** da acceso a las centralitas del coche. Para diagnosticar hace falta un adaptador **OBD-II
   ELM327/STN por Bluetooth** conectado al puerto OBD. Ver [`docs/ADAPTADORES_OBD.md`](docs/ADAPTADORES_OBD.md).
 - Con OBD-II estándar se leen: PIDs soportados, datos en vivo, estado de monitores (readiness), códigos
-  almacenados/pendientes/permanentes y VIN. Además se sondean los identificadores CAN para descubrir centralitas
+  almacenados/pendientes/permanentes y VIN. Además se sondean los identificadores CAN (de 11 o de 29 bits, según el coche) para descubrir centralitas
   y se lee su lista de códigos por UDS (0x19) solo donde contestan.
 - Las centralitas propietarias de Honda (ABS, airbags, carrocería, híbrido) **no están verificadas**: la app las
   muestra como «sin datos» / «no verificado» en lugar de darlas por sanas.

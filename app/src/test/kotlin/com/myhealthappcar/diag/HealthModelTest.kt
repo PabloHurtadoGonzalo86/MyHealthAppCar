@@ -2,6 +2,8 @@ package com.myhealthappcar.diag
 
 import com.myhealthappcar.obd.Dtc
 import com.myhealthappcar.obd.DtcCategory
+import com.myhealthappcar.obd.EcuAddress
+import com.myhealthappcar.obd.EcuInfo
 import com.myhealthappcar.obd.PidReading
 import com.myhealthappcar.obd.ReadinessStatus
 import com.myhealthappcar.ui.model.HealthLevel
@@ -135,6 +137,39 @@ class HealthModelTest {
         val card = cards(ObdSnapshot(readiness = readiness(milOn = true))).getValue(SystemId.EMISIONES)
         assertEquals(HealthLevel.ATENCION, card.level)
         assertEquals("MIL encendido", card.value)
+    }
+
+    private val clean = ObdSnapshot(readiness = readiness(), stored = emptyList(), pending = emptyList())
+
+    private fun scanned(faults: Int?) = EcuScanEntry(
+        EcuInfo(EcuAddress(0x18DA28F1, 0x18DAF128), respondedToObd = false, respondedToUds = true, knownName = null),
+        faults,
+    )
+
+    @Test
+    fun faultsFoundByTheScanAreNeverAllGood() {
+        val result = HealthModel.score(clean, listOf(scanned(2), scanned(0), scanned(null)))
+        assertEquals(90, result.score)
+        assertEquals(HealthLevel.ATENCION, result.level)
+        assertEquals(90, HealthModel.score(ObdSnapshot(), listOf(scanned(1))).score)
+    }
+
+    @Test
+    fun aScanWithoutFaultsChangesNothing() {
+        assertEquals(100, HealthModel.score(clean, listOf(scanned(0), scanned(null))).score)
+        assertNull(HealthModel.score(ObdSnapshot(), listOf(scanned(0))).score)
+    }
+
+    @Test
+    fun scannedFaultsDoNotCountTwiceWhenThereAreObdCodes() {
+        val snapshot = clean.copy(stored = listOf(dtc("P0300")))
+        assertEquals(HealthModel.score(snapshot), HealthModel.score(snapshot, listOf(scanned(1))))
+    }
+
+    @Test
+    fun withoutThePendingListItIsNotAllInOrder() {
+        assertEquals("Todo en orden", HealthModel.score(clean).label)
+        assertEquals("Sin códigos almacenados", HealthModel.score(clean.copy(pending = null)).label)
     }
 
     @Test

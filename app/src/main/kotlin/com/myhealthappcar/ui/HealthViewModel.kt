@@ -120,13 +120,16 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setDemoMode(enabled: Boolean) {
         if (_core.value.demoMode == enabled) return
-        viewModelScope.launch {
+        val previous = teardownJob
+        // Es un cierre mas: un connect() pulsado mientras tanto espera a que termine, ya con el modo nuevo.
+        teardownJob = viewModelScope.launch {
+            disconnectInternal()
+            previous?.join()
             try {
                 settings.setDemoMode(enabled)
             } catch (_: IOException) {
                 // No se pudo guardar la preferencia: el cambio de modo sigue valiendo para esta sesion.
             }
-            disconnectInternal()
             live.reset()
             _core.update {
                 AppCore(
@@ -232,10 +235,13 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
         rereadJob = null
         sessionJob = null
         session = null
-        scan?.cancelAndJoin()
-        reread?.cancelAndJoin()
-        job?.cancelAndJoin()
-        if (closing != null) closeQuietly(closing)
+        // Aunque la app se cierre a la mitad, el adaptador no se queda abierto.
+        withContext(NonCancellable) {
+            scan?.cancelAndJoin()
+            reread?.cancelAndJoin()
+            job?.cancelAndJoin()
+            if (closing != null) closeQuietly(closing)
+        }
     }
 
     /** Libera el adaptador de una sesion que ha terminado por un fallo (la cancelada la cierra [disconnectInternal]). */
@@ -309,6 +315,10 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
                     live = live.toUiState(),
                     lastContactMillis = now,
                     lastReadAtMillis = now.takeIf { anythingRead },
+                    // Lo escaneado en una conexion anterior no se mezcla con esta lectura.
+                    scanEntries = null,
+                    scanProgress = 0,
+                    lastScanAtMillis = null,
                     loadingSnapshot = false,
                 )
             }
@@ -377,6 +387,8 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
             if (scansBefore != scanCount) continue
             if (readings.isEmpty()) {
                 emptyCycles++
+                // Los valores que hayan caducado se quitan de la pantalla sin esperar a dar la conexion por perdida.
+                _core.update { it.copy(live = live.toUiState()) }
                 if (emptyCycles >= MAX_EMPTY_CYCLES) {
                     return "El coche dejó de responder. Comprueba el contacto y el adaptador."
                 }
@@ -420,7 +432,7 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
                 if (fresh == null) {
                     it.copy(
                         loadingSnapshot = false,
-                        rereadNotice = "El coche no ha respondido. Se muestra la lectura anterior.",
+                        rereadNotice = NOT_REFRESHED,
                     )
                 } else {
                     it.copy(loadingSnapshot = false, snapshot = fresh, lastReadAtMillis = now, lastContactMillis = now)
@@ -496,7 +508,7 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
                         // Las lecturas en vivo anteriores al escaneo que hayan caducado desaparecen aqui.
                         live = live.toUiState(),
                         scanning = false,
-                        rereadNotice = null,
+                        rereadNotice = NOT_REFRESHED.takeIf { refreshed == null },
                         lastScanAtMillis = now,
                         lastReadAtMillis = if (refreshed != null) now else it.lastReadAtMillis,
                     )
@@ -537,6 +549,7 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private companion object {
+        const val NOT_REFRESHED = "El coche no ha respondido. Se muestra la lectura anterior."
         const val POLL_DELAY_MS = 400L
         const val SLOW_PER_CYCLE = 2
         const val MAX_EMPTY_CYCLES = 8
