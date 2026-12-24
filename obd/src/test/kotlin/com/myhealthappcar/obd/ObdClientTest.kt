@@ -79,6 +79,16 @@ class ObdClientTest {
         assertTrue(error.message!!, error.message!!.contains("UNABLE TO CONNECT"))
     }
 
+    // With ATS1 a real ELM327 prints a 29-bit header as four separate bytes, before ATDPN has told the id width.
+    @Test
+    fun connectUnderstandsSpacedTwentyNineBitHeadersDuringTheProtocolSearch() = runTest {
+        val transport = ScriptedTransport(
+            "ATDPN" replies "A7\r\r",
+            "0100" replies "SEARCHING...\r18 DA F1 10 06 41 00 BE 1F A8 13 00\r\r",
+        )
+        assertEquals("7", ObdClient(transport).connect().protocolNumber)
+    }
+
     @Test
     fun connectFailsWhenTheVehicleStaysSilent() = runTest {
         val transport = ScriptedTransport("0100" replies "SEARCHING...\rNO DATA\r\r")

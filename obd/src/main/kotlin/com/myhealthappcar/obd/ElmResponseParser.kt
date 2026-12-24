@@ -145,11 +145,18 @@ internal class ElmResponseParser(
                 if (rest.any { it.length != 2 }) null else Item.Frame(first.toInt(16), rest.map { it.toInt(16) })
             }
             tokens.any { it.length != 2 } -> null
-            headersOn && idBits == 29 && tokens.size >= 5 ->
+            headersOn && tokens.size >= 5 && (idBits == 29 || (idBits == null && isObd29BitHeader(tokens))) ->
                 Item.Frame(tokens.take(4).joinToString("").toInt(16), tokens.drop(4).map { it.toInt(16) })
             else -> Item.Plain(tokens.map { it.toInt(16) })
         }
     }
+
+    /**
+     * During the protocol search the id width is still unknown, but the ISO 15765-4 29-bit ids always start with
+     * `18 DA` (physical) or `18 DB` (functional), printed as separate bytes when spaces are on.
+     */
+    private fun isObd29BitHeader(tokens: List<String>): Boolean =
+        tokens[0] == "18" && (tokens[1] == "DA" || tokens[1] == "DB")
 
     /** A line without separators (ATS0). */
     private fun classifyCompact(t: String): Item? {
