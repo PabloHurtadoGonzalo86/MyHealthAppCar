@@ -32,7 +32,9 @@ internal fun Context.locationAccess(): LocationAccess {
 /** Anota la posicion una vez por segundo y, cada poco, los satelites que ve el movil. */
 internal class LocationRecorder(private val context: Context, private val record: (String, Map<String, Any?>) -> Unit) {
     private val manager = context.getSystemService(LocationManager::class.java)
-    private val onLocation = LocationListenerCompat { record("location", locationData(it)) }
+    private val onLocation = LocationListenerCompat { location ->
+        readOrNull { locationData(location) }?.let { record("location", it) }
+    }
     private var locating = false
     private var watchingSatellites = false
     private var lastSatellites = 0L
@@ -42,7 +44,7 @@ internal class LocationRecorder(private val context: Context, private val record
             val now = SystemClock.elapsedRealtime()
             if (now - lastSatellites < SATELLITES_MS) return
             lastSatellites = now
-            record("gnss", satellitesData(status))
+            readOrNull { satellitesData(status) }?.let { record("gnss", it) }
         }
     }
 

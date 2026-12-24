@@ -4,6 +4,8 @@ import com.myhealthappcar.obd.AdapterInfo
 import com.myhealthappcar.obd.Dtc
 import com.myhealthappcar.obd.DtcKind
 import com.myhealthappcar.obd.EcuInfo
+import com.myhealthappcar.obd.HondaRead
+import com.myhealthappcar.obd.HondaReadResult
 import com.myhealthappcar.obd.ObdClient
 import com.myhealthappcar.obd.ObdProtocolException
 import com.myhealthappcar.obd.ObdTimeoutException
@@ -95,6 +97,9 @@ class DiagnosticsSession(private val client: ObdClient) {
 
     /** Todos los valores de [pid] que se saben traducir; la respuesta en bruto queda en el registro del viaje. */
     suspend fun readAllValues(pid: Int): List<PidReading> = attempt { client.readAllValues(pid) }.orEmpty()
+
+    /** Una lectura propia de Honda, sin traducir. Null si no hubo respuesta util. */
+    suspend fun readHonda(read: HondaRead): HondaReadResult? = attempt { client.readHonda(read) }
 
     /** Tension que mide el adaptador en la toma OBD; no pregunta nada al coche. */
     suspend fun adapterVoltage(): Double? = attempt { client.adapterVoltage() }

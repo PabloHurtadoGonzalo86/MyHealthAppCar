@@ -28,3 +28,11 @@ dirección está confirmada para este coche.
 - Commit: `dfc2b59919384371df3ae7fcd931f86515ea9c77`
 - Licencia MIT: https://github.com/commaai/opendbc/blob/dfc2b59919384371df3ae7fcd931f86515ea9c77/LICENSE
 - Copyright (c) 2020, Comma.ai, Inc.
+
+## Lecturas propias de Honda (OBDb)
+
+`obd/src/main/kotlin/com/myhealthappcar/obd/HondaReads.kt` toma de OBDb qué identificador pedir a qué centralita. Se han
+seleccionado 24 y no se incluyen sus fórmulas. Ninguno está confirmado para un Jazz de 2026.
+
+- Proyectos: https://github.com/OBDb/Honda-Jazz y https://github.com/OBDb/Honda-CR-V-Hybrid (leídos el 24-12-2026)
+- Licencia CC BY-SA 4.0: https://creativecommons.org/licenses/by-sa/4.0/

@@ -5,6 +5,12 @@ import org.junit.Test
 
 class SensorBatcherTest {
     @Test
+    fun `un dato del movil que falla queda a null y no corta el viaje`() {
+        assertEquals(null, readOrNull<Int> { throw SecurityException("fabricante") })
+        assertEquals(7, readOrNull { 7 })
+    }
+
+    @Test
     fun `junta las muestras de cada sensor con su hora exacta`() {
         val batcher = SensorBatcher()
         batcher.add("gyroscope", "rad/s", 2_000_000_000L, floatArrayOf(1f, 2f))

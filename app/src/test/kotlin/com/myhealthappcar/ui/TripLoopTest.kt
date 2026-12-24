@@ -1,5 +1,7 @@
 package com.myhealthappcar.ui
 
+import com.myhealthappcar.obd.HondaRead
+import com.myhealthappcar.obd.HondaReadResult
 import com.myhealthappcar.telemetry.LocationAccess
 import com.myhealthappcar.telemetry.TelemetryStatus
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -13,6 +15,33 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class TripLoopTest {
+    private val fuel = HondaRead(0x60, 0x7029)
+    private val brake = HondaRead(0x28, 0x4005)
+    private val answer = HondaReadResult.Ok(listOf(1))
+
+    @Test
+    fun `en marcha no se estrena ninguna lectura de Honda ni se pregunta a los frenos`() {
+        val honda = HondaRecorder(listOf(brake, fuel))
+        assertEquals(null, honda.next(stopped = false))
+        repeat(2) { honda.onResult(honda.next(stopped = true)!!, answer) }
+        repeat(3) {
+            assertEquals(fuel, honda.next(stopped = false))
+            honda.onResult(fuel, answer)
+        }
+        assertEquals(brake, honda.next(stopped = true))
+    }
+
+    @Test
+    fun `lo que falla tres veces no se vuelve a pedir y lo que falla en marcha espera a parar`() {
+        val honda = HondaRecorder(listOf(fuel))
+        honda.onResult(honda.next(stopped = true)!!, answer)
+        honda.onResult(honda.next(stopped = false)!!, null)
+        assertEquals(null, honda.next(stopped = false))
+        honda.onResult(honda.next(stopped = true)!!, HondaReadResult.NoResponse)
+        honda.onResult(honda.next(stopped = true)!!, HondaReadResult.Negative(0x31))
+        assertEquals(null, honda.next(stopped = true))
+    }
+
     @Test
     fun `si la primera conexion falla no se insiste`() = runTest {
         var attempts = 0

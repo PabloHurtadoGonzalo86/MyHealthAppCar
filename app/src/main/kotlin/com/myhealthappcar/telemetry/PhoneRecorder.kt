@@ -19,6 +19,13 @@ import android.os.SystemClock
 import android.telephony.TelephonyManager
 import java.util.TimeZone
 
+/** Null si [read] falla: un dato del movil que algun fabricante no sirva bien no debe cortar el viaje. */
+internal inline fun <T> readOrNull(read: () -> T): T? = try {
+    read()
+} catch (_: RuntimeException) {
+    null
+}
+
 /**
  * Lo que aporta el movil al viaje: sus sensores de movimiento y ambiente, y cada poco la bateria, la temperatura y la
  * red. Lo arranca y lo para [TripService]: sin un servicio en primer plano Android deja de entregar los sensores con la
@@ -39,10 +46,11 @@ internal class PhoneRecorder(private val context: Context, private val record: (
         val worker = HandlerThread("viaje-sensores").also { it.start() }
         thread = worker
         val handler = Handler(worker.looper)
-        record("device", deviceData())
+        readOrNull { deviceData() }?.let { record("device", it) }
         for (channel in CHANNELS) {
-            val sensor = sensors.getDefaultSensor(channel.type) ?: continue
-            sensors.registerListener(this, sensor, channel.periodMicros, handler)
+            readOrNull {
+                sensors.getDefaultSensor(channel.type)?.let { sensors.registerListener(this, it, channel.periodMicros, handler) }
+            }
         }
         handler.postDelayed(
             object : Runnable {
@@ -107,13 +115,17 @@ internal class PhoneRecorder(private val context: Context, private val record: (
     private fun phoneData(): Map<String, Any?> {
         val power = context.getSystemService(PowerManager::class.java)
         return linkedMapOf(
-            "battery" to batteryData(),
-            "screen_on" to power.isInteractive,
-            "power_save" to power.isPowerSaveMode,
-            "thermal_status" to if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) power.currentThermalStatus else null,
-            "thermal_headroom" to if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) power.getThermalHeadroom(0) else null,
-            "network" to networkData(),
-            "cell" to cellData(),
+            "battery" to readOrNull { batteryData() },
+            "screen_on" to readOrNull { power.isInteractive },
+            "power_save" to readOrNull { power.isPowerSaveMode },
+            "thermal_status" to readOrNull {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) power.currentThermalStatus else null
+            },
+            "thermal_headroom" to readOrNull {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) power.getThermalHeadroom(0) else null
+            },
+            "network" to readOrNull { networkData() },
+            "cell" to readOrNull { cellData() },
         )
     }
 
