@@ -18,6 +18,7 @@ import com.myhealthappcar.diag.ObdSnapshot
 import com.myhealthappcar.obd.AdapterInfo
 import com.myhealthappcar.obd.ObdClient
 import com.myhealthappcar.obd.ObdTransport
+import com.myhealthappcar.obd.SimulatedAddressing
 import com.myhealthappcar.obd.SimulatedElmTransport
 import com.myhealthappcar.obd.SimulatedScenario
 import com.myhealthappcar.ui.model.AppTab
@@ -256,7 +257,10 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun transportFor(core: AppCore): ObdTransport? {
-        if (core.demoMode) return SimulatedElmTransport(SimulatedScenario.WITH_SAMPLE_FAULTS)
+        if (core.demoMode) {
+            // CAN de 29 bits, como el coche real probado: la demo recorre el mismo camino.
+            return SimulatedElmTransport(SimulatedScenario.WITH_SAMPLE_FAULTS, SimulatedAddressing.TWENTY_NINE_BIT)
+        }
         val address = core.selectedAddress ?: return null
         val app = getApplication<Application>()
         return when (knownKinds[address]) {

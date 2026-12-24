@@ -22,11 +22,13 @@ data class ObdSnapshot(
     val vin: String? = null,
 ) {
     /**
-     * Hay datos sobre los que calcular salud: la lista de almacenados, el estado de monitores o algun codigo pendiente o
-     * permanente. Dos listas secundarias vacias, sin lo demas, no prueban que el coche este bien.
+     * Hay datos sobre los que calcular salud: la lista de almacenados o, sin ella, algun problema leido por otra via (MIL
+     * encendido, numero de codigos del PID 01, codigo pendiente o permanente). Sin la lista de almacenados, no haber
+     * visto ningun problema no prueba que el coche este bien.
      */
     val hasDiagnosticData: Boolean
-        get() = stored != null || readiness != null || !pending.isNullOrEmpty() || !permanent.isNullOrEmpty()
+        get() = stored != null || readiness?.let { it.milOn || it.dtcCount > 0 } == true ||
+            !pending.isNullOrEmpty() || !permanent.isNullOrEmpty()
 
     /** Alguna de las cuatro lecturas de diagnostico contesto, aunque fuera con una lista vacia. */
     val hasDiagnosticAnswer: Boolean

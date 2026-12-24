@@ -138,6 +138,21 @@ class HealthModelTest {
     }
 
     @Test
+    fun cleanMonitorsWithoutTheStoredListDoNotScore() {
+        val snapshot = ObdSnapshot(readiness = readiness(), pending = emptyList(), permanent = emptyList())
+        val result = HealthModel.score(snapshot)
+        assertNull(result.score)
+        assertEquals(HealthLevel.SIN_DATOS, result.level)
+    }
+
+    @Test
+    fun milWithoutTheStoredListStillScoresAsAProblem() {
+        val result = HealthModel.score(ObdSnapshot(readiness = readiness(milOn = true)))
+        assertEquals(75, result.score)
+        assertEquals(HealthLevel.ATENCION, result.level)
+    }
+
+    @Test
     fun twoEmptySecondaryListsAloneDoNotScore() {
         val result = HealthModel.score(ObdSnapshot(pending = emptyList(), permanent = emptyList()))
         assertNull(result.score)
