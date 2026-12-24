@@ -47,6 +47,26 @@ internal object ReadinessDecoder {
         Monitor("EGR y/o VVT", 7, 7, inByteCD = true),
     )
 
+    /**
+     * One status for the whole vehicle from the answers of several ECUs to `01 01`: the MIL is on if any ECU says so and
+     * the DTC counts add up. Monitors are merged by name, in order of first appearance: supported if any ECU supports it,
+     * complete only if every ECU that supports it says complete. [ReadinessStatus.compressionIgnition] is that of the first
+     * element, so [statuses] (not empty) must be ordered by CAN id, lowest first.
+     */
+    fun merge(statuses: List<ReadinessStatus>): ReadinessStatus {
+        val monitors = statuses.flatMap { it.monitors }.groupBy { it.name }.map { (name, answers) ->
+            val supporting = answers.filter { it.supported }
+            val supported = supporting.isNotEmpty()
+            MonitorStatus(name, supported, complete = supported && supporting.all { it.complete })
+        }
+        return ReadinessStatus(
+            milOn = statuses.any { it.milOn },
+            dtcCount = statuses.sumOf { it.dtcCount },
+            monitors = monitors,
+            compressionIgnition = statuses.first().compressionIgnition,
+        )
+    }
+
     /** [a], [b], [c], [d] are the four data bytes after `41 01`. */
     fun decode(a: Int, b: Int, c: Int, d: Int): ReadinessStatus {
         val compressionIgnition = (b shr 3) and 1 == 1

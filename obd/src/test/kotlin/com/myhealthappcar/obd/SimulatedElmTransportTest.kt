@@ -232,4 +232,111 @@ class SimulatedElmTransportTest {
         val faulty = configured(SimulatedScenario.WITH_SAMPLE_FAULTS)
         assertNotEquals(healthy.ask("03"), faulty.ask("03"))
     }
+
+    @Test
+    fun theElevenBitModeRejectsTwentyNineBitHeadersAndFilters() = runTest {
+        val transport = configured()
+        for (command in listOf("ATSHDA10F1", "ATSH18DB33F1", "ATCRA18DAF110")) {
+            assertEquals(command, "?\r\r", transport.ask(command))
+        }
+    }
+
+    // ------------------------------------------------------------------ 29-bit CAN
+
+    /** Like [configured], on a simulated 29-bit (protocol 7) vehicle. */
+    private suspend fun configured29(scenario: SimulatedScenario = SimulatedScenario.HEALTHY): SimulatedElmTransport {
+        val transport = SimulatedElmTransport(scenario, SimulatedAddressing.TWENTY_NINE_BIT)
+        transport.open()
+        for (command in listOf("ATZ", "ATE0", "ATL0", "ATH1", "ATSP0")) transport.ask(command)
+        transport.ask("0100")
+        return transport
+    }
+
+    /** The answers to `0100`: engine (address 10) and second ECU (address 1E), bitmaps as hand computed above. */
+    private val bitmaps29 = "18 DA F1 10 06 41 00 98 3B 80 03 00\r18 DA F1 1E 06 41 00 00 00 00 01 00\r\r"
+    private val second29 = "18 DA F1 1E 06 41 00 00 00 00 01 00\r\r"
+
+    @Test
+    fun twentyNineBitReportsProtocol7AndPrintsTheIdAsFourBytes() = runTest {
+        val transport = configured29()
+        assertEquals("A7\r\r", transport.ask("ATDPN"))
+        assertEquals("AUTO, ISO 15765-4 CAN (29 bit ID, 500 kbaud)\r\r", transport.ask("ATDP"))
+        assertEquals(bitmaps29, transport.ask("0100"))
+        assertEquals("OK\r\r", transport.ask("ATS0"))
+        assertEquals("18DAF110064100983B800300\r18DAF11E0641000000000100\r\r", transport.ask("0100"))
+    }
+
+    @Test
+    fun theRealParserReadsTheTwentyNineBitTextWithAndWithoutSpaces() = runTest {
+        val expected = listOf(CanMessage(0x18DAF110, listOf(0x49, 0x02, 0x01) + ascii(SimulatedElmTransport.SIMULATED_VIN)))
+        val spaced = configured29()
+        val text = spaced.ask("0902")
+        assertEquals(
+            "18 DA F1 10 10 14 49 02 01 53 49 4D\r18 DA F1 10 21 55 4C 41 54 45 44 30\r" +
+                "18 DA F1 10 22 30 30 30 30 30 30 58\r\r",
+            text,
+        )
+        assertEquals(expected, ElmResponseParser(headersOn = true, idBits = 29).parse(text, "0902").messages)
+        assertEquals(expected, ElmResponseParser(headersOn = true, idBits = null).parse(text, "0902").messages)
+        spaced.ask("ATS0")
+        assertEquals(expected, ElmResponseParser(headersOn = true, idBits = 29).parse(spaced.ask("0902"), "0902").messages)
+    }
+
+    @Test
+    fun inTwentyNineBitAThreeDigitHeaderIsStoredAs000xyzAndBreaksTheSession() = runTest {
+        val transport = configured29()
+        for (command in listOf("ATSH7DF", "ATSH7E0")) {
+            assertEquals("OK\r\r", transport.ask(command))
+            assertEquals(command, "NO DATA\r\r", transport.ask("0100"))
+        }
+        assertEquals("OK\r\r", transport.ask("ATSHDB33F1"))
+        assertEquals(bitmaps29, transport.ask("0100"))
+        // the priority byte is separate: the 8-digit form sets it, the 6-digit form leaves it alone
+        assertEquals("OK\r\r", transport.ask("ATSH17DB33F1"))
+        assertEquals("OK\r\r", transport.ask("ATSHDB33F1"))
+        assertEquals("NO DATA\r\r", transport.ask("0100"))
+        assertEquals("OK\r\r", transport.ask("ATSH18DB33F1"))
+        assertEquals(bitmaps29, transport.ask("0100"))
+    }
+
+    @Test
+    fun resettingRestoresTheTwentyNineBitDefaults() = runTest {
+        val transport = configured29()
+        transport.ask("ATSH17DB33F1")
+        transport.ask("ATCRA18DAF11E")
+        for (command in listOf("ATZ", "ATE0", "ATL0", "ATH1")) transport.ask(command)
+        assertEquals("SEARCHING...\r$bitmaps29", transport.ask("0100"))
+    }
+
+    @Test
+    fun theTwentyNineBitHeaderAndReceiveFilterSelectWhoAnswers() = runTest {
+        val transport = configured29()
+        assertEquals("OK\r\r", transport.ask("ATSHDA1EF1"))
+        assertEquals(second29, transport.ask("0100"))
+        assertEquals("OK\r\r", transport.ask("ATCRA18DAF110"))
+        assertEquals("NO DATA\r\r", transport.ask("0100"))
+        assertEquals("OK\r\r", transport.ask("ATCRA"))
+        assertEquals(second29, transport.ask("0100"))
+        assertEquals("OK\r\r", transport.ask("ATSHDB33F1"))
+        assertEquals("OK\r\r", transport.ask("ATCRA18DAF11E"))
+        assertEquals(second29, transport.ask("0100"))
+        assertEquals("OK\r\r", transport.ask("ATCRA18DAF1XX"))
+        assertEquals(bitmaps29, transport.ask("0100"))
+        for (command in listOf("ATSH12", "ATSHDA1E", "ATCRA7E8", "ATCRA18DAF1", "ATCRA18DAF1XG")) {
+            assertEquals(command, "?\r\r", transport.ask(command))
+        }
+    }
+
+    @Test
+    fun theTwentyNineBitUdsOnlyEcusAnswerTesterPresentButNotObd() = runTest {
+        val transport = configured29()
+        for ((address, name) in listOf(SimulatedElmTransport.UDS_ONLY_PENDING_ECU_ADDRESS_29_BIT to "28", SimulatedElmTransport.UDS_ONLY_NEGATIVE_ECU_ADDRESS_29_BIT to "53")) {
+            assertEquals(name, address.toHex2())
+            transport.ask("ATSHDA${name}F1")
+            assertEquals("NO DATA\r\r", transport.ask("0100"))
+            assertEquals("18 DA F1 $name 02 7E 00 00 00 00 00 00\r\r", transport.ask("3E00"))
+        }
+        assertEquals(0x10, SimulatedElmTransport.ENGINE_ECU_ADDRESS_29_BIT)
+        assertEquals(0x1E, SimulatedElmTransport.SECOND_ECU_ADDRESS_29_BIT)
+    }
 }

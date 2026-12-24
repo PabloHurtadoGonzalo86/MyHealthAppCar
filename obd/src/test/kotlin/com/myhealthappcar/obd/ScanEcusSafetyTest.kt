@@ -21,8 +21,11 @@ class ScanEcusSafetyTest {
 
     private val allowedAtPrefixes = listOf("ATSH", "ATCRA", "ATST")
 
-    private suspend fun connected(scenario: SimulatedScenario = SimulatedScenario.WITH_SAMPLE_FAULTS): Pair<ObdClient, RecordingTransport> {
-        val transport = RecordingTransport(SimulatedElmTransport(scenario))
+    private suspend fun connected(
+        scenario: SimulatedScenario = SimulatedScenario.WITH_SAMPLE_FAULTS,
+        addressing: SimulatedAddressing = SimulatedAddressing.ELEVEN_BIT,
+    ): Pair<ObdClient, RecordingTransport> {
+        val transport = RecordingTransport(SimulatedElmTransport(scenario, addressing))
         val client = ObdClient(transport)
         client.connect()
         return client to transport
@@ -86,33 +89,52 @@ class ScanEcusSafetyTest {
     }
 
     @Test
-    fun everyCommandOfEveryPublicOperationIsAllowedByTheGuard() = runTest {
-        for (scenario in SimulatedScenario.entries) {
-            val (client, transport) = connected(scenario)
-            client.supportedPids()
-            for (pid in 0..0xFF) client.readPid(pid)
-            client.readiness()
-            for (kind in DtcKind.entries) {
-                client.readDtcs(kind)
-                client.readDtcReport(kind)
-            }
-            client.readVin()
-            for (address in listOf(EcuAddress(0x7E0, 0x7E8), EcuAddress(0x7E1, 0x7E9), EcuAddress(0x7A0, 0x7A8), EcuAddress(0x7B0, 0x7B8))) {
-                client.readUdsDtcs(address)
-            }
-            client.scanEcus(ObdClient.WIDE_SCAN_RANGE)
-            client.close()
+    fun fullTwentyNineBitScanSendsOnlyTesterPresentAndOneFunctionalMode01Pid00() = runTest {
+        val (client, transport) = connected(addressing = SimulatedAddressing.TWENTY_NINE_BIT)
+        val before = transport.log.size
+        client.scanEcus()
+        val scan = transport.log.drop(before)
+        assertOnlyScanCommands(scan)
+        // the 256 addresses 00..FF without F1, which is the tester itself
+        assertEquals(255, scan.count { it == "3E00" })
+        assertEquals(1, scan.count { it == "0100" })
+        assertFalse("ATSHDAF1F1" in scan)
+        assertFalse("ATSH7DF" in scan)
+        assertEquals(1, scan.count { it == "ATSHDB33F1" })
+        assertEquals(listOf("ATSHDB33F1", "ATCRA", "ATST00"), scan.takeLast(3))
+    }
 
-            val vehicleRequests = transport.log.mapNotNull { requestBytes(it) }
-            assertTrue(vehicleRequests.size > 100)
-            for (request in vehicleRequests) {
-                assertTrue("$scenario: $request", ReadOnlyGuard.isAllowed(request))
-                assertFalse("$scenario: $request", request[0] in forbiddenServiceIds)
+    @Test
+    fun everyCommandOfEveryPublicOperationIsAllowedByTheGuard() = runTest {
+        val elevenBit = listOf(EcuAddress(0x7E0, 0x7E8), EcuAddress(0x7E1, 0x7E9), EcuAddress(0x7A0, 0x7A8), EcuAddress(0x7B0, 0x7B8))
+        val twentyNineBit = listOf(0x10, 0x1E, 0x28, 0x53).map { EcuAddress(0x18DA00F1 or (it shl 8), 0x18DAF100 or it) }
+        for (addressing in SimulatedAddressing.entries) {
+            for (scenario in SimulatedScenario.entries) {
+                val (client, transport) = connected(scenario, addressing)
+                client.supportedPids()
+                for (pid in 0..0xFF) client.readPid(pid)
+                client.readiness()
+                for (kind in DtcKind.entries) {
+                    client.readDtcs(kind)
+                    client.readDtcReport(kind)
+                }
+                client.readVin()
+                val addresses = if (addressing == SimulatedAddressing.ELEVEN_BIT) elevenBit else twentyNineBit
+                for (address in addresses) client.readUdsDtcs(address)
+                client.scanEcus()
+                client.close()
+
+                val vehicleRequests = transport.log.mapNotNull { requestBytes(it) }
+                assertTrue(vehicleRequests.size > 100)
+                for (request in vehicleRequests) {
+                    assertTrue("$addressing $scenario: $request", ReadOnlyGuard.isAllowed(request))
+                    assertFalse("$addressing $scenario: $request", request[0] in forbiddenServiceIds)
+                }
+                // only these shapes: 01 xx, 09 xx, 03, 07, 0A, 19 02 FF, 3E 00
+                val serviceIds = vehicleRequests.map { it[0] }.toSet()
+                assertEquals(setOf(0x01, 0x09, 0x03, 0x07, 0x0A, 0x19, 0x3E), serviceIds)
+                assertTrue(transport.log.none { it.uppercase().startsWith("04") })
             }
-            // only these shapes: 01 xx, 09 xx, 03, 07, 0A, 19 02 FF, 3E 00
-            val serviceIds = vehicleRequests.map { it[0] }.toSet()
-            assertEquals(setOf(0x01, 0x09, 0x03, 0x07, 0x0A, 0x19, 0x3E), serviceIds)
-            assertTrue(transport.log.none { it.uppercase().startsWith("04") })
         }
     }
 

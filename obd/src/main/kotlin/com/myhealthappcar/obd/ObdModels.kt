@@ -115,13 +115,17 @@ public data class MonitorStatus(
     public val complete: Boolean,
 )
 
-/** A pair of 11-bit CAN identifiers (ISO 15765-4 physical addressing): tester-to-ECU and ECU-to-tester. */
+/**
+ * The pair of CAN identifiers of ISO 15765-4 physical addressing: tester-to-ECU and ECU-to-tester. Either 11-bit (e.g.
+ * 0x7E0 and 0x7E8) or 29-bit (`18 DA <ecu> F1` and `18 DA F1 <ecu>`), as the protocol in use requires.
+ */
 public data class EcuAddress(public val requestId: Int, public val responseId: Int)
 
 /**
  * Outcome of probing one request identifier in [ObdClient.scanEcus].
  *
- * @property knownName only for identifiers that ISO 15765-4:2005 Table 3 defines (7E0..7E7); null otherwise.
+ * @property knownName only for identifiers that ISO 15765-4:2005 Table 3 defines (11-bit 7E0..7E7); null otherwise, so
+ *   always null on 29-bit CAN.
  */
 public data class EcuInfo(
     public val address: EcuAddress,
