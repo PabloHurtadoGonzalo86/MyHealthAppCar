@@ -55,4 +55,8 @@ internal object ElmProtocols {
 
 internal fun Int.toHex2(): String = (this and 0xFF).toString(16).uppercase().padStart(2, '0')
 
-internal fun Int.toHex3(): String = (this and 0x7FF).toString(16).uppercase().padStart(3, '0')
+/** An 11-bit CAN id as three hex digits. A wider (29-bit) id is a programming error: it is never cut down. */
+internal fun Int.toHex3(): String {
+    require(this in 0..0x7FF) { "No es un identificador CAN de 11 bits: $this" }
+    return toString(16).uppercase().padStart(3, '0')
+}

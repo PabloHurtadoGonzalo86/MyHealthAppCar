@@ -97,4 +97,49 @@ class ReadinessDecoderTest {
         assertEquals(11, status.monitors.size)
         assertTrue(status.monitors.all { it.supported && it.complete })
     }
+
+    @Test
+    fun mergingASingleAnswerKeepsIt() {
+        val status = ReadinessDecoder.decode(0x81, 0x07, 0x65, 0x04)
+        assertEquals(status, ReadinessDecoder.merge(listOf(status)))
+    }
+
+    @Test
+    fun mergeRaisesTheMilWhenAnyEcuDoesAndAddsUpTheCodes() {
+        val off = ReadinessDecoder.decode(0x02, 0x00, 0x00, 0x00)
+        val on = ReadinessDecoder.decode(0x81, 0x00, 0x00, 0x00)
+        for (answers in listOf(listOf(off, on), listOf(on, off))) {
+            val merged = ReadinessDecoder.merge(answers)
+            assertTrue(merged.milOn)
+            assertEquals(3, merged.dtcCount)
+        }
+        assertFalse(ReadinessDecoder.merge(listOf(off, off)).milOn)
+    }
+
+    @Test
+    fun aMergedMonitorIsCompleteOnlyWhenEveryEcuThatSupportsItSaysSo() {
+        // first: misfire, fuel, components, catalyst and evaporative system, all complete
+        val first = ReadinessDecoder.decode(0x00, 0x07, 0x05, 0x00)
+        // other: only misfire (incomplete, B4) and evaporative system (incomplete, D2)
+        val other = ReadinessDecoder.decode(0x00, 0x11, 0x04, 0x04)
+        for (answers in listOf(listOf(first, other), listOf(other, first))) {
+            val merged = ReadinessDecoder.merge(answers).monitors.associate { it.name to (it.supported to it.complete) }
+            assertEquals(true to false, merged["Fallos de encendido (misfire)"])
+            assertEquals(true to true, merged["Sistema de combustible"])
+            assertEquals(true to true, merged["Componentes"])
+            assertEquals(true to true, merged["Catalizador"])
+            assertEquals(false to false, merged["Catalizador calefactado"])
+            assertEquals(true to false, merged["Sistema evaporativo"])
+        }
+    }
+
+    @Test
+    fun mergeKeepsTheOrderOfFirstAppearanceAndTheEngineTypeOfTheFirstAnswer() {
+        val spark = ReadinessDecoder.decode(0x00, 0x00, 0x00, 0x00)
+        val compression = ReadinessDecoder.decode(0x00, 0x08, 0x00, 0x00)
+        val merged = ReadinessDecoder.merge(listOf(spark, compression))
+        assertFalse(merged.compressionIgnition)
+        assertEquals((spark.monitors + compression.monitors).map { it.name }.distinct(), merged.monitors.map { it.name })
+        assertTrue(ReadinessDecoder.merge(listOf(compression, spark)).compressionIgnition)
+    }
 }

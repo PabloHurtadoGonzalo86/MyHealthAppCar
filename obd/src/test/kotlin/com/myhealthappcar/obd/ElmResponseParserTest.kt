@@ -401,5 +401,7 @@ class ElmResponseParserTest {
         assertEquals("FF", 0x1FF.toHex2())
         assertEquals("7E8", 0x7E8.toHex3())
         assertEquals("010", 0x10.toHex3())
+        // a 29-bit id must never be cut down to 11 bits
+        expectThrows<IllegalArgumentException> { 0x18DAF110.toHex3() }
     }
 }

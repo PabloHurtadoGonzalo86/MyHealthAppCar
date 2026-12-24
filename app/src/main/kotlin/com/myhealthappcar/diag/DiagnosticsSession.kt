@@ -52,13 +52,14 @@ class DiagnosticsSession(private val client: ObdClient) {
     }
 
     /**
-     * Auto-escaneo: sondea los identificadores CAN de 11 bits (rango ancho) y, a las centralitas que contestan a UDS,
-     * les pide la lista de codigos (servicio 0x19 / 02, solo lectura).
+     * Auto-escaneo: sondea las direcciones candidatas del protocolo CAN en uso (11 bits: rango ancho 0x700..0x7EF;
+     * 29 bits: todas las 18DAxxF1 salvo F1, que es el propio equipo de diagnostico) y, a las centralitas que contestan a
+     * UDS, les pide la lista de codigos (servicio 0x19 / 02, solo lectura).
      *
      * @param onProgress porcentaje 0..100 del sondeo.
      */
     suspend fun scanEcus(onProgress: (Int) -> Unit): List<EcuScanEntry> {
-        val found = client.scanEcus(ObdClient.WIDE_SCAN_RANGE) { done, total ->
+        val found = client.scanEcus { done, total ->
             onProgress(if (total == 0) PROBE_SHARE else done * PROBE_SHARE / total)
         }
         val entries = ArrayList<EcuScanEntry>(found.size)

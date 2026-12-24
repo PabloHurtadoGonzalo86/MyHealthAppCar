@@ -115,7 +115,7 @@ class ObdClientTest {
     }
 
     @Test
-    fun twentyNineBitCanWorksForLiveDataButNotForUds() = runTest {
+    fun twentyNineBitCanWorksForLiveData() = runTest {
         val frame29 = "18DAF110 06 41 00 BE 1F A8 13 00"
         val transport = ScriptedTransport(
             "ATDPN" replies "A7\r\r",
@@ -127,15 +127,34 @@ class ObdClientTest {
         val info = client.connect()
         assertEquals("7", info.protocolNumber)
         assertEquals(1726.0, client.readPid(0x0C)!!.value, 1e-9)
-        expectThrows<ObdProtocolException> { client.readUdsDtcs(EcuAddress(0x7E0, 0x7E8)) }
-        expectThrows<ObdProtocolException> { client.scanEcus() }
     }
+
+    private val needsCan = "Esta operación necesita estar conectado a un protocolo ISO 15765-4 CAN (6 a 9)"
 
     @Test
     fun udsAndScanNeedAConnection() = runTest {
         val client = ObdClient(ScriptedTransport())
-        expectThrows<ObdProtocolException> { client.readUdsDtcs(EcuAddress(0x7E0, 0x7E8)) }
-        expectThrows<ObdProtocolException> { client.scanEcus() }
+        val uds = expectThrows<ObdProtocolException> { client.readUdsDtcs(EcuAddress(0x7E0, 0x7E8)) }
+        val scan = expectThrows<ObdProtocolException> { client.scanEcus() }
+        assertEquals(needsCan, uds.message)
+        assertEquals(needsCan, scan.message)
+    }
+
+    @Test
+    fun udsAndScanNeedAKnownProtocolNumber() = runTest {
+        val rig = rig("ATDPN" replies "?\r\r")
+        val uds = expectThrows<ObdProtocolException> { rig.client.readUdsDtcs(ecu1) }
+        val scan = expectThrows<ObdProtocolException> { rig.client.scanEcus() }
+        assertEquals(needsCan, uds.message)
+        assertEquals(needsCan, scan.message)
+        assertEquals(emptyList<String>(), rig.sentSince())
+    }
+
+    @Test
+    fun theAddressingIsForgottenOnClose() = runTest {
+        val rig = rig29()
+        rig.client.close()
+        assertEquals(needsCan, expectThrows<ObdProtocolException> { rig.client.scanEcus() }.message)
     }
 
     @Test
@@ -544,6 +563,254 @@ class ObdClientTest {
         assertEquals(0x700, ObdClient.WIDE_SCAN_RANGE.first)
         assertEquals(0x7EF, ObdClient.WIDE_SCAN_RANGE.last)
         assertTrue(0x7E0 in ObdClient.WIDE_SCAN_RANGE && 0x7E7 in ObdClient.WIDE_SCAN_RANGE)
+    }
+
+    @Test
+    fun aRejectedHeaderOrFilterAbortsTheElevenBitScanInsteadOfReportingNoEcu() = runTest {
+        for (command in listOf("ATSH7E1", "ATCRA7E9")) {
+            val rig = rig(command replies "?\r\r")
+            val error = expectThrows<ObdProtocolException> { rig.client.scanEcus(0x7E0..0x7E2) }
+            assertTrue(error.message!!, error.message!!.contains(command))
+            assertFalse(rig.sentSince().contains("ATSH7E2"))
+            assertEquals(listOf("ATSH7DF", "ATCRA", "ATST00"), rig.sentSince().takeLast(3))
+        }
+    }
+
+    // ------------------------------------------------------------------ 29-bit CAN (protocols 7 and 9)
+
+    private val engine29 = "18 DA F1 10"
+    private val other29 = "18 DA F1 11"
+    private val connectReply29 = elmText(frame(engine29, 0x41, 0x00, 0xBE, 0x1F, 0xA8, 0x13))
+    private val ecu10 = EcuAddress(0x18DA10F1, 0x18DAF110)
+    private val only10 = 0x18DA10F1..0x18DA10F1
+    private val ecus10and11 = 0x18DA10F1..0x18DA11F1 step 0x100
+
+    /** A rig on ELM protocol 7. A test that scripts `0100` itself must give [connectReply29] as its first answer. */
+    private suspend fun rig29(vararg routes: Pair<String, List<String?>>): Rig = rig(
+        "ATDPN" replies "A7\r\r",
+        "ATDP" replies "AUTO, ISO 15765-4 CAN (29 bit ID, 500 kbaud)\r\r",
+        "0100" replies connectReply29,
+        *routes,
+    )
+
+    @Test
+    fun udsOnTwentyNineBitUsesPhysicalAddressingAndRestoresTheFunctionalHeader() = runTest {
+        val rig = rig29("1902FF" replies elmText(frame(engine29, 0x59, 0x02, 0xFF, 0x03, 0x00, 0x00, 0x09)))
+        val result = rig.client.readUdsDtcs(ecu10)
+        assertEquals(UdsDtcResult.Ok(listOf(Dtc("P0300", DtcCategory.POWERTRAIN, true, 0x09, 0x00)), 0xFF), result)
+        assertEquals(listOf("ATSHDA10F1", "ATCRA18DAF110", "1902FF", "ATSHDB33F1", "ATCRA"), rig.sentSince())
+    }
+
+    @Test
+    fun udsOnTwentyNineBitIgnoresTheAnswerOfAnotherEcu() = runTest {
+        val rig = rig29("1902FF" replies elmText(frame(other29, 0x59, 0x02, 0xFF, 0x03, 0x00, 0x00, 0x09)))
+        assertEquals(UdsDtcResult.NoResponse, rig.client.readUdsDtcs(ecu10))
+    }
+
+    @Test
+    fun udsOnTwentyNineBitRestoresTheAdapterAfterATimeout() = runTest {
+        val rig = rig29("1902FF" replies null)
+        expectThrows<ObdTimeoutException> { rig.client.readUdsDtcs(ecu10) }
+        assertEquals(listOf("ATSHDB33F1", "ATCRA"), rig.sentSince().takeLast(2))
+    }
+
+    @Test
+    fun udsRefusesAnAddressThatDoesNotFitTheProtocolBeforeSendingAnything() = runTest {
+        val extended = rig29()
+        val invalid = listOf(
+            EcuAddress(0x7E0, 0x7E8), // an 11-bit pair
+            EcuAddress(0x18DA10F1, 0x18DAF111), // the response id of another ECU
+            EcuAddress(0x18DAF1F1, 0x18DAF1F1), // the tester itself
+            EcuAddress(0x18DB33F1, 0x18DAF133), // the functional id
+            EcuAddress(0x18DA10F2, 0x18DAF110), // the source is not the tester
+        )
+        for (address in invalid) expectThrows<IllegalArgumentException> { extended.client.readUdsDtcs(address) }
+        assertEquals(emptyList<String>(), extended.sentSince())
+
+        val standard = rig()
+        expectThrows<IllegalArgumentException> { standard.client.readUdsDtcs(ecu10) }
+        assertEquals(emptyList<String>(), standard.sentSince())
+    }
+
+    @Test
+    fun protocolsEightAndNineAddressLikeSixAndSeven() = runTest {
+        val eight = rig("ATDPN" replies "A8\r\r")
+        eight.client.readUdsDtcs(ecu1)
+        assertEquals("ATSH7E0", eight.sentSince().first())
+        val nine = rig29("ATDPN" replies "A9\r\r")
+        nine.client.readUdsDtcs(ecu10)
+        assertEquals("ATSHDA10F1", nine.sentSince().first())
+    }
+
+    @Test
+    fun aRejectedHeaderOrFilterStopsTheUdsReadAndRestoresTheAdapter() = runTest {
+        for (command in listOf("ATSHDA10F1", "ATCRA18DAF110")) {
+            val rig = rig29(command replies "?\r\r")
+            val error = expectThrows<ObdProtocolException> { rig.client.readUdsDtcs(ecu10) }
+            assertTrue(error.message!!, error.message!!.contains(command))
+            assertFalse(rig.sentSince().contains("1902FF"))
+            assertEquals(listOf("ATSHDB33F1", "ATCRA"), rig.sentSince().takeLast(2))
+        }
+    }
+
+    @Test
+    fun scanOnTwentyNineBitSendsOneFunctional0100AndThenOnlyTesterPresentPerCandidate() = runTest {
+        val rig = rig29("3E00".repliesInOrder("NO DATA\r\r", elmText(frame(other29, 0x7E, 0x00))))
+        val found = rig.client.scanEcus(ecus10and11)
+        assertEquals(
+            listOf(
+                "0100", "ATST19", "ATCRA18DAF1XX",
+                "ATSHDA10F1", "3E00",
+                "ATSHDA11F1", "3E00",
+                "ATSHDB33F1", "ATCRA", "ATST00",
+            ),
+            rig.sentSince(),
+        )
+        assertEquals(
+            listOf(
+                EcuInfo(ecu10, respondedToObd = true, respondedToUds = false, knownName = null),
+                EcuInfo(EcuAddress(0x18DA11F1, 0x18DAF111), respondedToObd = false, respondedToUds = true, knownName = null),
+            ),
+            found,
+        )
+    }
+
+    @Test
+    fun scanOnTwentyNineBitNeverAttributesALateAnswerToTheNextEcu() = runTest {
+        val lateFrom10 = frame(engine29, 0x7E, 0x00)
+        val alone = rig29(
+            "0100".repliesInOrder(connectReply29, "NO DATA\r\r"),
+            "3E00".repliesInOrder("NO DATA\r\r", elmText(lateFrom10)),
+        )
+        assertEquals(emptyList<EcuInfo>(), alone.client.scanEcus(ecus10and11))
+
+        val followed = rig29(
+            "0100".repliesInOrder(connectReply29, "NO DATA\r\r"),
+            "3E00".repliesInOrder("NO DATA\r\r", elmText(lateFrom10, frame(other29, 0x7E, 0x00))),
+        )
+        assertEquals(listOf(0x18DA11F1), followed.client.scanEcus(ecus10and11).map { it.address.requestId })
+    }
+
+    @Test
+    fun scanOnTwentyNineBitSkipsTheTesterAddressAndIdsThatAreNotPhysicalRequestIds() = runTest {
+        val rig = rig29("0100".repliesInOrder(connectReply29, "NO DATA\r\r"))
+        val progress = ArrayList<Pair<Int, Int>>()
+        rig.client.scanEcus(0x18DAF0F1..0x18DAF2F1 step 0x100) { done, total -> progress += done to total }
+        assertEquals((1..3).map { it to 3 }, progress)
+        assertEquals(
+            listOf("0100", "ATST19", "ATCRA18DAF1XX", "ATSHDAF0F1", "3E00", "ATSHDAF2F1", "3E00", "ATSHDB33F1", "ATCRA", "ATST00"),
+            rig.sentSince(),
+        )
+
+        val elevenBitIds = rig29()
+        assertEquals(emptyList<EcuInfo>(), elevenBitIds.client.scanEcus(0x7E0..0x7E1))
+        assertEquals(listOf("0100", "ATST19", "ATCRA18DAF1XX", "ATSHDB33F1", "ATCRA", "ATST00"), elevenBitIds.sentSince())
+    }
+
+    @Test
+    fun scanOnTwentyNineBitReportsAFunctionalResponderThatDoesNotAnswerTesterPresent() = runTest {
+        for (testerPresent in listOf("NO DATA\r\r", elmText(frame(engine29, 0x7F, 0x3E, 0x11)), null)) {
+            val rig = rig29("3E00" replies testerPresent)
+            assertEquals(
+                listOf(EcuInfo(ecu10, respondedToObd = true, respondedToUds = false, knownName = null)),
+                rig.client.scanEcus(only10),
+            )
+        }
+    }
+
+    @Test
+    fun scanOnTwentyNineBitCountsANegativeTesterPresentOtherThanNotSupported() = runTest {
+        val rig = rig29("3E00" replies elmText(frame(engine29, 0x7F, 0x3E, 0x12)))
+        assertTrue(rig.client.scanEcus(only10).single().respondedToUds)
+    }
+
+    @Test
+    fun scanOnTwentyNineBitDoesNotReportAFunctionalResponderThatIsNotACandidate() = runTest {
+        val rig = rig29()
+        assertEquals(emptyList<EcuInfo>(), rig.client.scanEcus(0x18DA11F1..0x18DA11F1))
+    }
+
+    @Test
+    fun scanOnTwentyNineBitGoesOnWhenTheFunctionalRequestFails() = runTest {
+        for (failure in listOf("NO DATA\r\r", "CAN ERROR\r\r", null)) {
+            val rig = rig29(
+                "0100".repliesInOrder(connectReply29, failure),
+                "3E00" replies elmText(frame(engine29, 0x7E, 0x00)),
+            )
+            assertEquals(
+                listOf(EcuInfo(ecu10, respondedToObd = false, respondedToUds = true, knownName = null)),
+                rig.client.scanEcus(only10),
+            )
+        }
+    }
+
+    @Test
+    fun aTimeoutOfTheFunctionalRequestDoesNotCountTowardsTheThreeThatAbortTheScan() = runTest {
+        val rig = rig29(
+            "0100".repliesInOrder(connectReply29, null),
+            "3E00".repliesInOrder(null, null, elmText(frame("18 DA F1 12", 0x7E, 0x00))),
+        )
+        val found = rig.client.scanEcus(0x18DA10F1..0x18DA12F1 step 0x100)
+        assertEquals(listOf(0x18DA12F1), found.map { it.address.requestId })
+    }
+
+    @Test
+    fun scanOnTwentyNineBitFallsBackToTheDefaultFilterWhenTheWildcardIsRejected() = runTest {
+        val rig = rig29("ATCRA18DAF1XX" replies "?\r\r", "3E00" replies elmText(frame(engine29, 0x7E, 0x00)))
+        assertTrue(rig.client.scanEcus(only10).single().respondedToUds)
+        assertEquals(
+            listOf("0100", "ATST19", "ATCRA18DAF1XX", "ATCRA", "ATSHDA10F1", "3E00", "ATSHDB33F1", "ATCRA", "ATST00"),
+            rig.sentSince(),
+        )
+    }
+
+    @Test
+    fun aRejectedHeaderAbortsTheTwentyNineBitScanAndRestoresTheAdapter() = runTest {
+        val rig = rig29("ATSHDA11F1" replies "?\r\r")
+        val error = expectThrows<ObdProtocolException> { rig.client.scanEcus(ecus10and11) }
+        assertTrue(error.message!!, error.message!!.contains("ATSHDA11F1"))
+        assertEquals(listOf("ATSHDA11F1", "ATSHDB33F1", "ATCRA", "ATST00"), rig.sentSince().takeLast(4))
+    }
+
+    @Test
+    fun scanOnTwentyNineBitGivesUpAfterThreeTimeoutsInARowAndRestoresTheAdapter() = runTest {
+        val rig = rig29("3E00" replies null)
+        expectThrows<ObdTimeoutException> { rig.client.scanEcus() }
+        assertEquals(3, rig.sentSince().count { it == "3E00" })
+        assertEquals(listOf("ATSHDB33F1", "ATCRA", "ATST00"), rig.sentSince().takeLast(3))
+    }
+
+    // ------------------------------------------------------------------ several ECUs, one value
+
+    @Test
+    fun readPidTakesTheLowestCanIdThatCanBeDecodedWhenSeveralEcusAnswer() = runTest {
+        val rig = rig("010D" replies elmText(frame("7E9", 0x41, 0x0D, 0x10), frame("7E8", 0x41, 0x0D, 0x3C)))
+        assertEquals(60.0, rig.client.readPid(0x0D)!!.value, 1e-9)
+        val truncated = rig("010D" replies elmText(frame("7E9", 0x41, 0x0D, 0x10), frame("7E8", 0x41, 0x0D)))
+        assertEquals(16.0, truncated.client.readPid(0x0D)!!.value, 1e-9)
+        val extended = rig29("010D" replies elmText(frame("18 DA F1 1E", 0x41, 0x0D, 0x10), frame(engine29, 0x41, 0x0D, 0x3C)))
+        assertEquals(60.0, extended.client.readPid(0x0D)!!.value, 1e-9)
+    }
+
+    @Test
+    fun readinessCombinesEveryEcuThatAnswers() = runTest {
+        // 7E9 arrives first: MIL on, 2 codes, compression ignition (B3), components incomplete (B6).
+        // 7E8: MIL off, 1 code, spark ignition, the datasheet's monitor bytes.
+        val rig = rig(
+            "0101" replies elmText(
+                frame("7E9", 0x41, 0x01, 0x82, 0x4C, 0x00, 0x00),
+                frame("7E8", 0x41, 0x01, 0x01, 0x07, 0x65, 0x04),
+            ),
+        )
+        val status = rig.client.readiness()
+        assertTrue(status.milOn)
+        assertEquals(3, status.dtcCount)
+        assertFalse(status.compressionIgnition) // that of 7E8, the lowest id
+        assertEquals("Fallos de encendido (misfire)", status.monitors.first().name)
+        assertEquals(16, status.monitors.size) // 3 common + 8 spark + 5 compression ("EGR y/o VVT" is in both)
+        val components = status.monitors.single { it.name == "Componentes" }
+        assertTrue(components.supported)
+        assertFalse(components.complete)
     }
 
     // ------------------------------------------------------------------ robustness

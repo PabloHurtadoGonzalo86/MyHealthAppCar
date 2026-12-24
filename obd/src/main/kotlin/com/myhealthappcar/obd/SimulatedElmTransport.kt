@@ -15,6 +15,15 @@ public enum class SimulatedScenario {
     WITH_SAMPLE_FAULTS,
 }
 
+/** Which CAN identifiers the vehicle of [SimulatedElmTransport] uses. */
+public enum class SimulatedAddressing {
+    /** ISO 15765-4 CAN with 11-bit ids, 500 kbaud (ELM protocol 6). */
+    ELEVEN_BIT,
+
+    /** ISO 15765-4 CAN with 29-bit ids, 500 kbaud (ELM protocol 7). */
+    TWENTY_NINE_BIT,
+}
+
 /**
  * SIMULATED ELM327 adapter and vehicle, for demo mode and tests. Every value it produces is INVENTED: nothing here
  * describes a real Honda or any other car.
@@ -24,36 +33,49 @@ public enum class SimulatedScenario {
  * (https://www.elmelectronics.com/wp-content/uploads/2017/01/ELM327DS.pdf), so that [ObdClient] and its real parser are
  * exercised end to end. It keeps the adapter state a real chip keeps (echo, linefeeds, spaces, headers, `ATSH` header,
  * `ATCRA` receive filter, whether the protocol search already ran) and applies the default receive filter 7E8..7EF
- * (datasheet p. 48).
+ * (datasheet p. 48), or 18 DA F1 xx on 29 bit.
  *
  * Identification: [BANNER] (`ELM327 v2.2 (SIMULADOR)`; the datasheet version history lists v2.2, and says Elm Electronics
- * never made a v1.5 although many clones claim it), VIN [SIMULATED_VIN] (17 characters, NOT a real VIN), protocol 6.
+ * never made a v1.5 although many clones claim it), VIN [SIMULATED_VIN] (17 characters, NOT a real VIN), protocol 6, or 7
+ * with [SimulatedAddressing.TWENTY_NINE_BIT].
  *
- * Simulated ECUs (request id / response id = request + 8):
- *  - 0x7E0 / 0x7E8 "engine": OBD and UDS, most PIDs. The ids 0x7E0..0x7E7 are the ones ISO 15765-4 defines.
- *  - 0x7E1 / 0x7E9: OBD (only a hybrid-pack PID 5B) and UDS.
- *  - 0x7A0 / 0x7A8 SIMULATED ONLY (made-up id): UDS only; answers ReadDTCInformation with responsePending (7F 19 78)
- *    first and the real answer afterwards.
- *  - 0x7B0 / 0x7B8 SIMULATED ONLY (made-up id): UDS only; answers ReadDTCInformation with a negative response 7F 19 22.
+ * Simulated ECUs. On 11 bit they are a request id / response id = request + 8. On 29 bit they are an ECU address xx, with
+ * request id 18 DA xx F1 and response id 18 DA F1 xx (ISO 15765-4:2005 Tables 4 and 5).
+ *  - "engine", 0x7E0 / 0x7E8 or address 10: OBD and UDS, most PIDs. The ids 0x7E0..0x7E7 are the ones ISO 15765-4 defines.
+ *  - "second", 0x7E1 / 0x7E9 or address 1E: OBD (only a hybrid-pack PID 5B) and UDS.
+ *  - 0x7A0 / 0x7A8 or address 28, SIMULATED ONLY (made up): UDS only; answers ReadDTCInformation with responsePending
+ *    (7F 19 78) first and the real answer afterwards.
+ *  - 0x7B0 / 0x7B8 or address 53, SIMULATED ONLY (made up): UDS only; answers ReadDTCInformation with a negative response
+ *    7F 19 22.
+ * The 29-bit addresses are SAMPLE DATA like everything else here: they prove nothing about any real car.
  *
  * Live values vary with the NUMBER OF REQUESTS made (not with wall-clock time), so tests are deterministic and need no
  * delays: request n of a live PID uses `t = n` (n = 0 for the first). Supported commands: ATZ, ATWS, ATD, ATI, ATE0/1,
  * ATL0/1, ATS0/1, ATH0/1, ATCAF0/1, ATSP, ATDP, ATDPN, ATSH hhh, ATCRA [hhh], ATST hh, ATAT0/1/2, ATRV; anything else
  * answers `?` like the real chip. Vehicle requests are answered for services 01, 03, 07, 09, 0A, 3E and 19.
+ *
+ * On 29 bit `ATSH` also takes 6 or 8 digits and `ATCRA` takes 8 (with `X` wildcards). The header is kept as the chip keeps
+ * it: three bytes plus a separate priority byte, 18 by default (datasheet p. 15 and 41), and a 3-digit `ATSH xyz` is stored
+ * as `00 0x yz` (p. 25), so `ATSH7DF` really breaks a 29-bit session.
  */
-public class SimulatedElmTransport(private val scenario: SimulatedScenario = SimulatedScenario.HEALTHY) : ObdTransport {
+public class SimulatedElmTransport(
+    private val scenario: SimulatedScenario = SimulatedScenario.HEALTHY,
+    addressing: SimulatedAddressing = SimulatedAddressing.ELEVEN_BIT,
+) : ObdTransport {
 
-    private class SimulatedEcu(
-        val requestId: Int,
-        val answersObd: Boolean,
-        val supportedPids: Set<Int>,
-    ) {
-        val responseId: Int get() = requestId + 8
+    /** The part an ECU plays in the simulation. The sample data is keyed by it, so it serves both addressings. */
+    private enum class Role(val requestId11Bit: Int, val address29Bit: Int) {
+        ENGINE(0x7E0, ENGINE_ECU_ADDRESS_29_BIT),
+        SECOND(0x7E1, SECOND_ECU_ADDRESS_29_BIT),
+        UDS_ONLY_PENDING(UDS_ONLY_PENDING_REQUEST_ID, UDS_ONLY_PENDING_ECU_ADDRESS_29_BIT),
+        UDS_ONLY_NEGATIVE(UDS_ONLY_NEGATIVE_REQUEST_ID, UDS_ONLY_NEGATIVE_ECU_ADDRESS_29_BIT),
     }
+
+    private class SimulatedEcu(val role: Role, val answersObd: Boolean, val supportedPids: Set<Int>)
 
     private val ecus: List<SimulatedEcu> = listOf(
         SimulatedEcu(
-            requestId = 0x7E0,
+            role = Role.ENGINE,
             answersObd = true,
             supportedPids = setOf(
                 0x01, 0x04, 0x05, 0x0B, 0x0C, 0x0D, 0x0F, 0x10, 0x11, 0x1F, 0x20,
@@ -62,21 +84,27 @@ public class SimulatedElmTransport(private val scenario: SimulatedScenario = Sim
                 0x80, 0xA0, 0xA6,
             ),
         ),
-        SimulatedEcu(requestId = 0x7E1, answersObd = true, supportedPids = setOf(0x20, 0x40, 0x5B)),
-        SimulatedEcu(requestId = UDS_ONLY_PENDING_REQUEST_ID, answersObd = false, supportedPids = emptySet()),
-        SimulatedEcu(requestId = UDS_ONLY_NEGATIVE_REQUEST_ID, answersObd = false, supportedPids = emptySet()),
+        SimulatedEcu(role = Role.SECOND, answersObd = true, supportedPids = setOf(0x20, 0x40, 0x5B)),
+        SimulatedEcu(role = Role.UDS_ONLY_PENDING, answersObd = false, supportedPids = emptySet()),
+        SimulatedEcu(role = Role.UDS_ONLY_NEGATIVE, answersObd = false, supportedPids = emptySet()),
     )
+
+    private val extended = addressing == SimulatedAddressing.TWENTY_NINE_BIT
+    private val protocolNumber = if (extended) '7' else '6'
+    private val defaultHeader = if (extended) FUNCTIONAL_HEADER_29_BIT else FUNCTIONAL_REQUEST_ID
+    private val functionalId = if (extended) (DEFAULT_PRIORITY shl 24) or FUNCTIONAL_HEADER_29_BIT else FUNCTIONAL_REQUEST_ID
 
     private var isOpen = false
     private var pending: String? = null
 
-    // Adapter state (defaults per datasheet: echo on, linefeeds on, spaces on, headers off, CAF on, header 7DF).
+    // Adapter state (defaults per datasheet: echo on, linefeeds on, spaces on, headers off, CAF on, functional header).
     private var echo = true
     private var linefeeds = true
     private var spaces = true
     private var headers = false
     private var autoFormat = true
-    private var header = FUNCTIONAL_REQUEST_ID
+    private var header = defaultHeader
+    private var priority = DEFAULT_PRIORITY
     private var receiveFilter: String? = null
     private var searched = false
     private var tick = 0
@@ -127,7 +155,8 @@ public class SimulatedElmTransport(private val scenario: SimulatedScenario = Sim
         spaces = true
         headers = false
         autoFormat = true
-        header = FUNCTIONAL_REQUEST_ID
+        header = defaultHeader
+        priority = DEFAULT_PRIORITY
         receiveFilter = null
         searched = false
     }
@@ -154,8 +183,8 @@ public class SimulatedElmTransport(private val scenario: SimulatedScenario = Sim
             rest == "H1" -> ok.also { headers = true }
             rest == "CAF0" -> ok.also { autoFormat = false }
             rest == "CAF1" -> ok.also { autoFormat = true }
-            rest == "DPN" -> listOf("A6")
-            rest == "DP" -> listOf("AUTO, ${ElmProtocols.nameOf('6')}")
+            rest == "DPN" -> listOf("A$protocolNumber")
+            rest == "DP" -> listOf("AUTO, ${ElmProtocols.nameOf(protocolNumber)}")
             rest.startsWith("SP") || rest.startsWith("TP") -> ok.also { searched = false }
             rest.startsWith("SH") -> setHeader(rest.substring(2))
             rest == "CRA" -> ok.also { receiveFilter = null }
@@ -168,22 +197,33 @@ public class SimulatedElmTransport(private val scenario: SimulatedScenario = Sim
     }
 
     private fun setHeader(digits: String): List<String> {
-        if (digits.length != 3 || !digits.all { it in HEX_DIGITS }) return listOf("?")
-        header = digits.toInt(16) and 0x7FF
+        val lengths = if (extended) HEADER_LENGTHS_29_BIT else HEADER_LENGTHS_11_BIT
+        if (digits.length !in lengths || !digits.all { it in HEX_DIGITS }) return listOf("?")
+        if (digits.length == 8) priority = digits.take(2).toInt(16)
+        val value = digits.takeLast(6).toInt(16) // three digits end up as 00 0x yz
+        header = if (extended) value else value and 0x7FF
         return listOf("OK")
     }
 
     private fun setReceiveFilter(pattern: String): List<String> {
-        if (pattern.length != 3 || !pattern.all { it in HEX_DIGITS || it == 'X' }) return listOf("?")
+        val length = if (extended) 8 else 3
+        if (pattern.length != length || !pattern.all { it in HEX_DIGITS || it == 'X' }) return listOf("?")
         receiveFilter = pattern
         return listOf("OK")
     }
 
     private fun passesReceiveFilter(id: Int): Boolean {
-        val pattern = receiveFilter ?: return id in 0x7E8..0x7EF
-        val text = id.toHex3()
-        return (0 until 3).all { pattern[it] == 'X' || pattern[it] == text[it] }
+        val pattern = receiveFilter ?: return if (extended) (id ushr 8) == 0x18DAF1 else id in 0x7E8..0x7EF
+        val text = idTokens(id).joinToString("")
+        return text.indices.all { pattern[it] == 'X' || pattern[it] == text[it] }
     }
+
+    private fun requestIdOf(role: Role): Int = if (extended) 0x18DA00F1 or (role.address29Bit shl 8) else role.requestId11Bit
+
+    private fun responseIdOf(role: Role): Int = if (extended) 0x18DAF100 or role.address29Bit else role.requestId11Bit + 8
+
+    /** A CAN id as the adapter prints it in front of a frame: 3 digits, or four separate bytes on 29 bit. */
+    private fun idTokens(id: Int): List<String> = if (extended) (24 downTo 0 step 8).map { (id shr it).toHex2() } else listOf(id.toHex3())
 
     // ------------------------------------------------------------------------------------------ vehicle requests
 
@@ -201,13 +241,15 @@ public class SimulatedElmTransport(private val scenario: SimulatedScenario = Sim
         val t = tick
         if (request[0] == 0x01 && request.size == 2 && request[1] % 0x20 != 0) tick++
 
-        val targets = if (header == FUNCTIONAL_REQUEST_ID) ecus.filter { it.answersObd } else ecus.filter { it.requestId == header }
-        val isFunctional = header == FUNCTIONAL_REQUEST_ID
+        val requestId = if (extended) (priority shl 24) or header else header
+        val isFunctional = requestId == functionalId
+        val targets = if (isFunctional) ecus.filter { it.answersObd } else ecus.filter { requestIdOf(it.role) == requestId }
         var printed = 0
         for (ecu in targets) {
+            val responseId = responseIdOf(ecu.role)
             for (message in answer(ecu, request, t, isFunctional)) {
-                if (!passesReceiveFilter(ecu.responseId)) continue
-                out += render(ecu.responseId, message)
+                if (!passesReceiveFilter(responseId)) continue
+                out += render(responseId, message)
                 printed++
             }
         }
@@ -275,8 +317,8 @@ public class SimulatedElmTransport(private val scenario: SimulatedScenario = Sim
         }
     }
 
-    private fun dtcList(ecu: SimulatedEcu, responseSid: Int, faults: Boolean, table: Map<Int, List<Int>>): List<List<Int>> {
-        val codes = if (faults) table[ecu.requestId].orEmpty() else emptyList()
+    private fun dtcList(ecu: SimulatedEcu, responseSid: Int, faults: Boolean, table: Map<Role, List<Int>>): List<List<Int>> {
+        val codes = if (faults) table[ecu.role].orEmpty() else emptyList()
         val payload = ArrayList<Int>()
         payload += responseSid
         payload += codes.size
@@ -285,7 +327,7 @@ public class SimulatedElmTransport(private val scenario: SimulatedScenario = Sim
     }
 
     private fun mode09(ecu: SimulatedEcu, pid: Int): List<List<Int>> {
-        if (ecu.requestId != 0x7E0) return emptyList()
+        if (ecu.role != Role.ENGINE) return emptyList()
         return when (pid) {
             0x00 -> listOf(listOf(0x49, 0x00, 0x40, 0x00, 0x00, 0x00)) // only PID 02 (VIN)
             0x02 -> listOf(listOf(0x49, 0x02, 0x01) + SIMULATED_VIN.map { it.code })
@@ -296,8 +338,8 @@ public class SimulatedElmTransport(private val scenario: SimulatedScenario = Sim
     private fun udsDtcInformation(ecu: SimulatedEcu, faults: Boolean): List<List<Int>> {
         fun positive(records: List<List<Int>>): List<Int> = listOf(0x59, 0x02, 0xFF) + records.flatten()
         val none = emptyList<List<Int>>()
-        return when (ecu.requestId) {
-            0x7E0 -> listOf(
+        return when (ecu.role) {
+            Role.ENGINE -> listOf(
                 positive(
                     if (faults) {
                         listOf(
@@ -310,13 +352,12 @@ public class SimulatedElmTransport(private val scenario: SimulatedScenario = Sim
                     },
                 ),
             )
-            0x7E1 -> listOf(positive(if (faults) listOf(listOf(0xC1, 0x00, 0x00, 0x08)) else none)) // U0100
-            UDS_ONLY_PENDING_REQUEST_ID -> listOf(
+            Role.SECOND -> listOf(positive(if (faults) listOf(listOf(0xC1, 0x00, 0x00, 0x08)) else none)) // U0100
+            Role.UDS_ONLY_PENDING -> listOf(
                 listOf(0x7F, 0x19, 0x78),
                 positive(if (faults) listOf(listOf(0x92, 0x34, 0x00, 0x09)) else none), // B1234
             )
-            UDS_ONLY_NEGATIVE_REQUEST_ID -> listOf(listOf(0x7F, 0x19, 0x22)) // conditionsNotCorrect
-            else -> emptyList()
+            Role.UDS_ONLY_NEGATIVE -> listOf(listOf(0x7F, 0x19, 0x22)) // conditionsNotCorrect
         }
     }
 
@@ -328,7 +369,7 @@ public class SimulatedElmTransport(private val scenario: SimulatedScenario = Sim
         val frames = isoTpFrames(payload)
         if (raw) {
             return frames.map { frame ->
-                val tokens = (if (headers) listOf(responseId.toHex3()) else emptyList()) + frame.map { it.toHex2() }
+                val tokens = (if (headers) idTokens(responseId) else emptyList()) + frame.map { it.toHex2() }
                 tokens.joinToString(if (spaces) " " else "")
             }
         }
@@ -377,12 +418,31 @@ public class SimulatedElmTransport(private val scenario: SimulatedScenario = Sim
         /** SIMULATED ONLY: made-up request id of a UDS-only ECU that answers 7F 19 22 (conditionsNotCorrect). */
         public const val UDS_ONLY_NEGATIVE_REQUEST_ID: Int = 0x7B0
 
-        private const val FUNCTIONAL_REQUEST_ID = 0x7DF
-        private const val HEX_DIGITS = "0123456789ABCDEF"
+        /** SIMULATED ONLY, 29 bit: sample address of the "engine" ECU (request 18 DA 10 F1, response 18 DA F1 10). */
+        public const val ENGINE_ECU_ADDRESS_29_BIT: Int = 0x10
 
-        // OBD DTC words (two bytes each) per simulated ECU request id; SAMPLE DATA ONLY.
-        private val STORED_FAULTS: Map<Int, List<Int>> = mapOf(0x7E0 to listOf(0x0300, 0x0301, 0x0302), 0x7E1 to listOf(0xC100))
-        private val PENDING_FAULTS: Map<Int, List<Int>> = mapOf(0x7E0 to listOf(0x0303))
-        private val PERMANENT_FAULTS: Map<Int, List<Int>> = mapOf(0x7E0 to listOf(0x0300))
+        /** SIMULATED ONLY, 29 bit: sample address of the "second" ECU. */
+        public const val SECOND_ECU_ADDRESS_29_BIT: Int = 0x1E
+
+        /** SIMULATED ONLY, 29 bit: made-up address of the UDS-only ECU that answers responsePending first. */
+        public const val UDS_ONLY_PENDING_ECU_ADDRESS_29_BIT: Int = 0x28
+
+        /** SIMULATED ONLY, 29 bit: made-up address of the UDS-only ECU that answers negatively. */
+        public const val UDS_ONLY_NEGATIVE_ECU_ADDRESS_29_BIT: Int = 0x53
+
+        private const val FUNCTIONAL_REQUEST_ID = 0x7DF
+
+        /** The three header bytes `DB 33 F1` of the 29-bit functional id; the priority byte 18 goes in front. */
+        private const val FUNCTIONAL_HEADER_29_BIT = 0xDB33F1
+        private const val DEFAULT_PRIORITY = 0x18
+        private const val HEX_DIGITS = "0123456789ABCDEF"
+        private val HEADER_LENGTHS_11_BIT = setOf(3)
+        private val HEADER_LENGTHS_29_BIT = setOf(3, 6, 8)
+
+        // OBD DTC words (two bytes each) per simulated ECU; SAMPLE DATA ONLY.
+        private val STORED_FAULTS: Map<Role, List<Int>> =
+            mapOf(Role.ENGINE to listOf(0x0300, 0x0301, 0x0302), Role.SECOND to listOf(0xC100))
+        private val PENDING_FAULTS: Map<Role, List<Int>> = mapOf(Role.ENGINE to listOf(0x0303))
+        private val PERMANENT_FAULTS: Map<Role, List<Int>> = mapOf(Role.ENGINE to listOf(0x0300))
     }
 }
