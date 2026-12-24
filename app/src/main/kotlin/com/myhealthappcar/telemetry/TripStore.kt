@@ -93,7 +93,7 @@ class TripStore(
 
     private fun openSegment(trip: String, seq: Long, now: Long): OpenSegment {
         if (!dir.isDirectory && !dir.mkdirs()) throw IOException("No se pudo crear la carpeta de viajes.")
-        if (dir.usableSpace < minFreeBytes) throw IOException("Queda poco espacio libre.")
+        if (dir.freeSpace < minFreeBytes) throw IOException("Queda poco espacio libre.")
         val part = File(dir, trip + SEPARATOR + seq.toString().padStart(SEQ_DIGITS, '0') + PART)
         return OpenSegment(part, FileOutputStream(part, true).writer(), now)
     }
