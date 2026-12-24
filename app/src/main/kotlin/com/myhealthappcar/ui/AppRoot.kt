@@ -97,7 +97,7 @@ fun AppRoot(viewModel: HealthViewModel) {
                         onStartScan = { viewModel.startScan() },
                     )
                     AppTab.ESCANEO -> EscaneoScreen(
-                        state = core.escaneoState(),
+                        state = core.escaneoState(now),
                         onReport = { shareReport(context, core.reportText(now)) },
                         onRescan = { viewModel.startScan() },
                     )

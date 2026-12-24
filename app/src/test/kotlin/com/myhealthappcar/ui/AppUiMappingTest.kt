@@ -1,9 +1,14 @@
 package com.myhealthappcar.ui
 
+import com.myhealthappcar.diag.EcuScanEntry
+import com.myhealthappcar.diag.ObdSnapshot
+import com.myhealthappcar.obd.EcuAddress
+import com.myhealthappcar.obd.EcuInfo
 import com.myhealthappcar.obd.ObdProtocolException
 import com.myhealthappcar.obd.ObdTimeoutException
 import com.myhealthappcar.ui.model.AppTab
 import com.myhealthappcar.ui.model.ConnectionStatus
+import com.myhealthappcar.ui.model.DtcEmptyReason
 import com.myhealthappcar.ui.model.EnVivoUiState
 import com.myhealthappcar.ui.model.LiveReading
 import java.io.IOException
@@ -70,20 +75,66 @@ class AppUiMappingTest {
 
     // ------------------------------------------------------------------------------------------ Escaneo y Fallos
 
+    private val scanned = connected.copy(
+        scanEntries = listOf(
+            EcuScanEntry(EcuInfo(EcuAddress(0x7E0, 0x7E8), respondedToObd = true, respondedToUds = true, knownName = null), 0),
+        ),
+        snapshot = ObdSnapshot(stored = emptyList()),
+        lastScanAtMillis = at(24, 14, 4),
+        lastReadAtMillis = at(24, 14, 4),
+        readAttempted = true,
+        selectedAddress = "A",
+        demoMode = false,
+    )
+
+    @Test
+    fun scanRowsCarryTheirOwnDateAndHideDuringANewScan() {
+        val done = scanned.escaneoState(at(24, 15, 0), zone)
+        assertTrue(done.rows.isNotEmpty())
+        assertTrue(done.footnote.orEmpty().startsWith("Escaneo terminado hoy 14:04."))
+        val running = scanned.copy(scanning = true).escaneoState(at(24, 15, 0), zone)
+        assertTrue(running.rows.isEmpty())
+        assertNull(running.footnote)
+    }
+
+    @Test
+    fun aRejectedScanForgetsThePreviousFailure() {
+        assertEquals("Listo para escanear", disconnected.copy(scanError = "fallo").scanRejected(true).escaneoState(0).title)
+    }
+
+    @Test
+    fun anotherAdapterDoesNotShowThePreviousCar() {
+        val other = scanned.adapterSelected("B")
+        assertEquals("B", other.selectedAddress)
+        assertNull(other.scanEntries)
+        assertNull(other.lastReadAtMillis)
+        assertEquals(ObdSnapshot(), other.snapshot)
+        assertEquals(DtcEmptyReason.SIN_LEER, other.fallosState().emptyReason)
+        assertEquals(scanned, scanned.adapterSelected("A"))
+        assertEquals(scanned.snapshot, scanned.copy(demoMode = true).adapterSelected("B").snapshot)
+    }
+
+    @Test
+    fun aReadWithoutAnswerIsStillAReadAfterDisconnecting() {
+        val silent = connected.copy(readAttempted = true).sessionClosed(values)
+        assertEquals(DtcEmptyReason.SIN_RESPUESTA, silent.fallosState().emptyReason)
+        assertEquals(DtcEmptyReason.SIN_LEER, disconnected.fallosState().emptyReason)
+    }
+
     @Test
     fun aRejectedScanGoesToTheScanTabAndExplainsWhy() {
         val rejected = disconnected.scanRejected(showTab = true)
         assertEquals(AppTab.ESCANEO, rejected.tab)
-        assertEquals("Conecta primero con el coche desde Conexión.", rejected.escaneoState().notice)
-        assertEquals("Listo para escanear", rejected.escaneoState().title)
+        assertEquals("Conecta primero con el coche desde Conexión.", rejected.escaneoState(0).notice)
+        assertEquals("Listo para escanear", rejected.escaneoState(0).title)
         assertFalse(rejected.scanning)
-        assertEquals("Espera a que termine la conexión.", connecting.scanRejected(showTab = true).escaneoState().notice)
+        assertEquals("Espera a que termine la conexión.", connecting.scanRejected(showTab = true).escaneoState(0).notice)
         assertEquals(AppTab.RESUMEN, disconnected.scanRejected(showTab = false).tab)
     }
 
     @Test
     fun aFailedScanIsShownOnTheScanScreen() {
-        val state = connected.copy(scanError = "Se ha perdido la conexión con el adaptador.").escaneoState()
+        val state = connected.copy(scanError = "Se ha perdido la conexión con el adaptador.").escaneoState(0)
         assertEquals("Auto-escaneo no completado", state.title)
         assertEquals("Se ha perdido la conexión con el adaptador.", state.notice)
     }
@@ -120,7 +171,7 @@ class AppUiMappingTest {
     fun disconnectingDuringAScanNeverReadsAsCompleted() {
         val closed = connected.copy(scanning = true, scanProgress = 37, scanEntries = emptyList())
             .sessionClosed(EnVivoUiState(null, null, emptyList()))
-        val state = closed.escaneoState()
+        val state = closed.escaneoState(0)
         assertEquals("Auto-escaneo no completado", state.title)
         assertEquals("El auto-escaneo se ha interrumpido al desconectar.", state.notice)
         assertTrue(state.rows.isEmpty())

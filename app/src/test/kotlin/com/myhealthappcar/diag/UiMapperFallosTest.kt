@@ -50,8 +50,8 @@ class UiMapperFallosTest {
         assertTrue(rows.isEmpty())
     }
 
-    private fun reason(snapshot: ObdSnapshot, connected: Boolean = false) =
-        UiMapper.fallos(snapshot, DtcListKind.ALMACENADOS, loading = false, connected = connected).emptyReason
+    private fun reason(snapshot: ObdSnapshot, readAttempted: Boolean = false) =
+        UiMapper.fallos(snapshot, DtcListKind.ALMACENADOS, loading = false, readAttempted = readAttempted).emptyReason
 
     @Test
     fun anAnsweredEmptyListMeansNoCodes() {
@@ -62,7 +62,7 @@ class UiMapperFallosTest {
     fun aListThatDidNotAnswerIsNotAnEmptyList() {
         assertEquals(DtcEmptyReason.SIN_RESPUESTA, reason(ObdSnapshot(supportedPids = setOf(0x05))))
         assertEquals(DtcEmptyReason.SIN_RESPUESTA, reason(ObdSnapshot(pending = emptyList())))
-        assertEquals(DtcEmptyReason.SIN_RESPUESTA, reason(ObdSnapshot(), connected = true))
+        assertEquals(DtcEmptyReason.SIN_RESPUESTA, reason(ObdSnapshot(), readAttempted = true))
     }
 
     @Test

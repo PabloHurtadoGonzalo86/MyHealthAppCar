@@ -30,8 +30,9 @@ fun AppCore.topBarState(): TopBarState = UiMapper.topBar(connection, demoMode)
 fun AppCore.resumenState(nowMillis: Long): ResumenUiState =
     UiMapper.resumen(snapshot, lastScanAtMillis, lastReadAtMillis, scanning, nowMillis, scanEntries)
 
-fun AppCore.escaneoState(): EscaneoUiState {
-    val state = UiMapper.escaneo(scanEntries, scanning, scanProgress, failed = scanError != null)
+fun AppCore.escaneoState(nowMillis: Long, zone: ZoneId = ZoneId.systemDefault()): EscaneoUiState {
+    val finishedAt = lastScanAtMillis?.let { UiMapper.whenText(it, nowMillis, zone) }
+    val state = UiMapper.escaneo(scanEntries, scanning, scanProgress, failed = scanError != null, finishedAt = finishedAt)
     return state.copy(notice = scanHint ?: scanError ?: state.notice)
 }
 
@@ -48,7 +49,7 @@ fun AppCore.enVivoState(): EnVivoUiState {
 }
 
 fun AppCore.fallosState(): FallosUiState = UiMapper
-    .fallos(snapshot, dtcKind, loadingSnapshot, connected = connection == ConnectionStatus.CONECTADO)
+    .fallos(snapshot, dtcKind, loadingSnapshot, readAttempted = readAttempted)
     .copy(notice = rereadNotice ?: error.takeIf { connection == ConnectionStatus.DESCONECTADO })
 
 fun AppCore.conexionState(

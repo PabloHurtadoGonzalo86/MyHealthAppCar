@@ -1,6 +1,7 @@
 package com.myhealthappcar.diag
 
 import com.myhealthappcar.obd.AdapterInfo
+import com.myhealthappcar.obd.Dtc
 import com.myhealthappcar.obd.DtcKind
 import com.myhealthappcar.obd.EcuInfo
 import com.myhealthappcar.obd.ObdClient
@@ -11,7 +12,12 @@ import com.myhealthappcar.obd.UdsDtcResult
 import com.myhealthappcar.obd.UdsDtcStatusBit
 
 /** Una centralita encontrada por el auto-escaneo y, si contesto a UDS, cuantos codigos almacena. */
-data class EcuScanEntry(val info: EcuInfo, val udsFaultCount: Int?) {
+data class EcuScanEntry(
+    val info: EcuInfo,
+    val udsFaultCount: Int?,
+    /** Los codigos de esos fallos: permiten no contar dos veces uno que OBD tambien da. */
+    val udsFaultCodes: Set<String> = emptySet(),
+) {
     /** Contesta a UDS, pero su lista de codigos no se pudo leer o interpretar: no se sabe si tiene fallos. */
     val codesUnread: Boolean get() = info.respondedToUds && udsFaultCount == null
 }
@@ -25,10 +31,12 @@ private val FAULT_STATUS_MASK =
  * devuelve tambien codigos cuyo unico estado es "prueba no completada", que no son fallos. Null (no se sabe) si la
  * centralita declara que no informa ninguno de esos tres bits.
  */
-internal fun udsFaultCount(result: UdsDtcResult.Ok): Int? {
+internal fun udsFaultCount(result: UdsDtcResult.Ok): Int? = udsFaults(result)?.size
+
+private fun udsFaults(result: UdsDtcResult.Ok): List<Dtc>? {
     val available = result.availabilityMask
     if (available != null && available and FAULT_STATUS_MASK == 0) return null
-    return result.dtcs.count { (it.statusByte ?: 0) and FAULT_STATUS_MASK != 0 }
+    return result.dtcs.filter { (it.statusByte ?: 0) and FAULT_STATUS_MASK != 0 }
 }
 
 /**
@@ -49,15 +57,24 @@ class DiagnosticsSession(private val client: ObdClient) {
         val supported = client.supportedPids()
         val codes = withFreshCodes(ObdSnapshot(supportedPids = supported))
         val vin = attempt { client.readVin() }
-        val readings = readPids((LiveSpecs.all.map { it.pid } + UiMapper.PID_ODOMETER).filter { it in supported })
-        return codes.copy(readings = readings, vin = vin)
+        return codes.copy(readings = readPids(snapshotPids(supported)), vin = vin)
     }
 
     /**
-     * Relee solo los monitores y las tres listas de codigos sobre [base]. Lo que no conteste esta vez queda a null (no
-     * se conserva lo anterior como si fuera actual). Devuelve null si no contesta nada.
+     * Relee la foto entera. De [base] solo se conserva lo que no cambia en una sesion (PIDs soportados y VIN) si esta
+     * vez no contesta; codigos y valores quedan a null o fuera, para no pasar por actuales. Devuelve null si no contesta
+     * ninguna lectura de diagnostico: entonces vale mas la foto anterior.
      */
-    suspend fun readCodes(base: ObdSnapshot): ObdSnapshot? = withFreshCodes(base).takeIf { it.hasDiagnosticAnswer }
+    suspend fun refresh(base: ObdSnapshot): ObdSnapshot? {
+        val codes = withFreshCodes(base)
+        if (!codes.hasDiagnosticAnswer) return null
+        val supported = attempt { client.supportedPids() }?.takeIf { it.isNotEmpty() } ?: base.supportedPids
+        val vin = attempt { client.readVin() } ?: base.vin
+        return codes.copy(supportedPids = supported, readings = readPids(snapshotPids(supported)), vin = vin)
+    }
+
+    private fun snapshotPids(supported: Set<Int>): List<Int> =
+        (LiveSpecs.all.map { it.pid } + UiMapper.PID_ODOMETER).filter { it in supported }
 
     private suspend fun withFreshCodes(base: ObdSnapshot): ObdSnapshot {
         val readiness = attempt { client.readiness() }
@@ -96,13 +113,13 @@ class DiagnosticsSession(private val client: ObdClient) {
         for ((index, info) in found.withIndex()) {
             val faults = if (info.respondedToUds) {
                 when (val result = attempt { client.readUdsDtcs(info.address) }) {
-                    is UdsDtcResult.Ok -> udsFaultCount(result)
+                    is UdsDtcResult.Ok -> udsFaults(result)
                     else -> null
                 }
             } else {
                 null
             }
-            entries += EcuScanEntry(info, faults)
+            entries += EcuScanEntry(info, faults?.size, faults.orEmpty().mapTo(LinkedHashSet()) { it.code })
             onProgress(PROBE_SHARE + (100 - PROBE_SHARE) * (index + 1) / found.size)
         }
         onProgress(100)

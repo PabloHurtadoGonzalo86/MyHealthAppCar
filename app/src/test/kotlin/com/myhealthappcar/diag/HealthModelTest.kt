@@ -141,9 +141,10 @@ class HealthModelTest {
 
     private val clean = ObdSnapshot(readiness = readiness(), stored = emptyList(), pending = emptyList())
 
-    private fun scanned(faults: Int?) = EcuScanEntry(
+    private fun scanned(faults: Int?, vararg codes: String) = EcuScanEntry(
         EcuInfo(EcuAddress(0x18DA28F1, 0x18DAF128), respondedToObd = false, respondedToUds = true, knownName = null),
         faults,
+        codes.toSet(),
     )
 
     @Test
@@ -175,7 +176,21 @@ class HealthModelTest {
     @Test
     fun scannedFaultsDoNotCountTwiceWhenThereAreObdCodes() {
         val snapshot = clean.copy(stored = listOf(dtc("P0300")))
-        assertEquals(HealthModel.score(snapshot), HealthModel.score(snapshot, listOf(scanned(1))))
+        assertEquals(HealthModel.score(snapshot), HealthModel.score(snapshot, listOf(scanned(1, "P0300"))))
+    }
+
+    @Test
+    fun scannedFaultsThatObdDidNotGiveCountEvenWithObdCodes() {
+        val snapshot = clean.copy(stored = listOf(dtc("P0300")))
+        val result = HealthModel.score(snapshot, listOf(scanned(2, "P0300", "C1234"), scanned(1, "B1000")))
+        assertEquals(70, result.score)
+        assertEquals("Requiere atención", result.label)
+    }
+
+    @Test
+    fun scannedFaultsAreNotAddedWhenTheStoredListIsMissing() {
+        val snapshot = ObdSnapshot(readiness = readiness().copy(dtcCount = 2))
+        assertEquals(HealthModel.score(snapshot), HealthModel.score(snapshot, listOf(scanned(1, "P0300"))))
     }
 
     @Test
