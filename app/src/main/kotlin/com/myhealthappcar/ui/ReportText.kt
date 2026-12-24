@@ -28,11 +28,12 @@ fun AppCore.reportText(nowMillis: Long): String = buildString {
     val scan = UiMapper.escaneo(scanEntries, running = false, progressPercent = 100)
     if (scan.rows.isNotEmpty()) {
         appendLine()
-        appendLine("Centralitas:")
+        val scannedAt = lastScanAtMillis?.let { " (escaneo de ${UiMapper.whenText(it, nowMillis)})" }.orEmpty()
+        appendLine("Centralitas$scannedAt:")
         scan.notice?.let { appendLine(it) }
         scan.rows.forEach { row ->
             val state = when (row.status) {
-                EcuStatus.RESPONDIO -> row.faultCount?.let { "respondió, ${codeCount(it)}" } 
+                EcuStatus.RESPONDIO -> row.faultCount?.let { "respondió, ${codeCount(it)}" }
                     ?: if (row.codesUnread) "respondió, códigos sin leer" else "respondió"
                 EcuStatus.SIN_RESPUESTA -> "sin respuesta"
                 EcuStatus.NO_VERIFICADO -> "no verificado (fuera del alcance de OBD estándar)"

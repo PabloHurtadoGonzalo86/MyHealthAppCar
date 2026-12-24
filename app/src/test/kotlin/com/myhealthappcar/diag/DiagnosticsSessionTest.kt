@@ -39,20 +39,21 @@ class DiagnosticsSessionTest {
     )
 
     @Test
-    fun readCodesIsNullWhenTheCarAnswersNothing() = runTest {
+    fun refreshIsNullWhenTheCarAnswersNothing() = runTest {
         val session = DiagnosticsSession(ObdClient(FakeTransport(emptyMap())))
-        assertNull(session.readCodes(base))
+        assertNull(session.refresh(base))
     }
 
     @Test
     fun aListThatDoesNotAnswerThisTimeIsNotKeptFromBefore() = runTest {
         val session = DiagnosticsSession(ObdClient(FakeTransport(mapOf("03" to "7E8 04 43 01 03 00 00 00 00\r\r"))))
-        val fresh = checkNotNull(session.readCodes(base))
+        val fresh = checkNotNull(session.refresh(base))
         assertEquals(listOf("P0300"), fresh.stored?.map { it.code })
         assertNull(fresh.pending)
         assertNull(fresh.permanent)
         assertNull(fresh.readiness)
-        assertEquals(base.readings, fresh.readings)
+        // El refrigerante no ha contestado esta vez: el valor viejo no se queda con la hora nueva.
+        assertEquals(emptyMap<Int, PidReading>(), fresh.readings)
         assertEquals(base.supportedPids, fresh.supportedPids)
         assertEquals(base.vin, fresh.vin)
     }
@@ -64,17 +65,17 @@ class DiagnosticsSessionTest {
             "03" to "7E8 02 43 00 00 00 00 00 00\r\r",
             "07" to "7E8 02 47 00 00 00 00 00 00\r\r",
         )
-        val fresh = checkNotNull(DiagnosticsSession(ObdClient(FakeTransport(answers))).readCodes(ObdSnapshot()))
+        val fresh = checkNotNull(DiagnosticsSession(ObdClient(FakeTransport(answers))).refresh(ObdSnapshot()))
         assertEquals(2, fresh.readiness?.dtcCount)
         assertNull(fresh.stored)
         assertEquals(80, HealthModel.score(fresh).score)
     }
 
     @Test
-    fun readCodesReadsReadinessAndTheThreeLists() = runTest {
+    fun refreshReadsReadinessAndTheThreeLists() = runTest {
         val session = DiagnosticsSession(ObdClient(SimulatedElmTransport(SimulatedScenario.WITH_SAMPLE_FAULTS)))
         session.connect()
-        val fresh = checkNotNull(session.readCodes(ObdSnapshot()))
+        val fresh = checkNotNull(session.refresh(ObdSnapshot()))
         assertEquals(listOf("P0300", "P0301", "P0302", "U0100"), fresh.stored?.map { it.code })
         assertEquals(listOf("P0303"), fresh.pending?.map { it.code })
         assertEquals(listOf("P0300"), fresh.permanent?.map { it.code })
@@ -98,7 +99,7 @@ class DiagnosticsSessionTest {
         session.connect()
         val entries = session.scanEcus {}
         assertEquals(listOf(0x18DA10F1 to false, 0x18DA28F1 to true), entries.map { it.info.address.requestId to it.codesUnread })
-        val snapshot = checkNotNull(session.readCodes(ObdSnapshot()))
+        val snapshot = checkNotNull(session.refresh(ObdSnapshot()))
         assertEquals("Sin códigos almacenados", HealthModel.score(snapshot, entries).label)
     }
 

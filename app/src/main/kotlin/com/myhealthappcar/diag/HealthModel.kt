@@ -47,8 +47,8 @@ data class ScoreResult(val score: Int?, val level: HealthLevel, val label: Strin
  *  - 10  por cada codigo almacenado (servicio 03), maximo 40
  *  -  4  por cada codigo pendiente (servicio 07) que no este ya almacenado, maximo 12
  *  - 10  por cada codigo permanente (servicio 0A) que no este ya almacenado, maximo 20
- *  - 10  por cada centralita con fallos en el auto-escaneo (UDS), maximo 30, solo si lo anterior no resta nada: asi un
- *        mismo fallo no cuenta dos veces
+ *  - 10  por cada centralita con algun fallo del auto-escaneo (UDS) que no este en las listas anteriores, maximo 30. Si
+ *        el coche dice tener codigos almacenados pero no da la lista, no se puede comparar y esto no resta
  * ```
  *
  * Nivel: FALLO si la puntuacion es menor de 60; ATENCION si hay cualquier codigo almacenado/permanente, MIL
@@ -100,7 +100,7 @@ object HealthModel {
 
     /** [scanEntries]: resultado del ultimo auto-escaneo, si lo hay. */
     fun score(snapshot: ObdSnapshot, scanEntries: List<EcuScanEntry>? = null): ScoreResult {
-        val faultyEcus = scanEntries.orEmpty().count { (it.udsFaultCount ?: 0) > 0 }
+        val faultyEcus = newFaultyEcus(snapshot, scanEntries.orEmpty())
         if (!snapshot.hasDiagnosticData && faultyEcus == 0) return ScoreResult(null, HealthLevel.SIN_DATOS, "Sin datos")
         val stored = snapshot.stored.orEmpty()
         val storedCodes = stored.mapTo(HashSet()) { it.code }
@@ -115,7 +115,7 @@ object HealthModel {
         score -= minOf(pendingCount * PENDING_PENALTY, PENDING_CAP)
         score -= minOf(permanentCount * PERMANENT_PENALTY, PERMANENT_CAP)
         val onlyScannedFaults = score == 100 && faultyEcus > 0
-        if (onlyScannedFaults) score -= minOf(faultyEcus * SCANNED_ECU_PENALTY, SCANNED_ECU_CAP)
+        score -= minOf(faultyEcus * SCANNED_ECU_PENALTY, SCANNED_ECU_CAP)
         score = score.coerceAtLeast(0)
 
         val level = when {
@@ -131,6 +131,16 @@ object HealthModel {
             HealthLevel.SIN_DATOS -> "Sin datos"
         }
         return ScoreResult(score, level, label)
+    }
+
+    /** Centralitas del auto-escaneo con algun fallo que OBD no ha dado ya. */
+    private fun newFaultyEcus(snapshot: ObdSnapshot, entries: List<EcuScanEntry>): Int {
+        if (snapshot.stored == null && (snapshot.readiness?.dtcCount ?: 0) > 0) return 0
+        val known = (snapshot.stored.orEmpty() + snapshot.pending.orEmpty() + snapshot.permanent.orEmpty())
+            .mapTo(HashSet()) { it.code }
+        return entries.count { entry ->
+            (entry.udsFaultCount ?: 0) > 0 && (entry.udsFaultCodes.isEmpty() || entry.udsFaultCodes.any { it !in known })
+        }
     }
 
     /** Las seis tarjetas del Resumen. Los valores siempre salen de lecturas reales (o del simulador en modo demo). */

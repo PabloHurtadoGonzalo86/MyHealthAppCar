@@ -1,5 +1,6 @@
 package com.myhealthappcar.ui
 
+import com.myhealthappcar.diag.ObdSnapshot
 import com.myhealthappcar.obd.ObdProtocolException
 import com.myhealthappcar.obd.ObdTimeoutException
 import com.myhealthappcar.ui.model.AppTab
@@ -29,6 +30,8 @@ internal fun userMessage(error: Exception): String = when (error) {
 
 /** Se pidio un auto-escaneo sin estar conectado: se explica en la pestana Escaneo. No es un escaneo fallido. */
 internal fun AppCore.scanRejected(showTab: Boolean): AppCore = copy(
+    // El motivo de un intento anterior haria pasar por fallido a este, que no ha empezado.
+    scanError = null,
     scanHint = if (connection == ConnectionStatus.CONECTANDO) {
         "Espera a que termine la conexión."
     } else {
@@ -36,6 +39,27 @@ internal fun AppCore.scanRejected(showTab: Boolean): AppCore = copy(
     },
     tab = if (showTab) AppTab.ESCANEO else tab,
 )
+
+/** Elegir otro adaptador puede ser cambiar de coche: lo leido con el anterior deja de mostrarse. */
+internal fun AppCore.adapterSelected(address: String): AppCore = if (address == selectedAddress || demoMode) {
+    copy(selectedAddress = address)
+} else {
+    copy(
+        selectedAddress = address,
+        snapshot = ObdSnapshot(),
+        scanEntries = null,
+        scanProgress = 0,
+        lastScanAtMillis = null,
+        lastReadAtMillis = null,
+        lastContactMillis = null,
+        adapterInfo = null,
+        readAttempted = false,
+        error = null,
+        scanError = null,
+        scanHint = null,
+        rereadNotice = null,
+    )
+}
 
 /** La sesion ha terminado por un fallo y el adaptador ya esta liberado. [live] es el estado en vivo ya vaciado. */
 internal fun AppCore.sessionFailed(message: String, live: EnVivoUiState): AppCore = copy(

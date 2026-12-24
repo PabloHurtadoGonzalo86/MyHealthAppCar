@@ -62,8 +62,8 @@ object UiMapper {
     }
 
     /**
-     * De cuando son los datos del Resumen: del ultimo auto-escaneo si termino releyendo el coche (misma hora) o, si no,
-     * de la ultima lectura. Un escaneo que no pudo releerlo no pone su hora a datos anteriores.
+     * De cuando son los datos del Resumen. Si el auto-escaneo termino releyendo el coche hay una sola hora; si no, se
+     * dan las dos, porque la puntuacion junta la ultima lectura con los fallos de ese escaneo.
      */
     fun lastScanText(
         lastScanAtMillis: Long?,
@@ -73,6 +73,9 @@ object UiMapper {
     ): String = when {
         lastScanAtMillis != null && (lastReadAtMillis == null || lastScanAtMillis == lastReadAtMillis) ->
             "Último escaneo · ${whenText(lastScanAtMillis, nowMillis, zone)}"
+        lastScanAtMillis != null && lastReadAtMillis != null ->
+            "Última lectura · ${whenText(lastReadAtMillis, nowMillis, zone)} · " +
+                "escaneo ${whenText(lastScanAtMillis, nowMillis, zone)}"
         lastReadAtMillis != null -> "Última lectura · ${whenText(lastReadAtMillis, nowMillis, zone)}"
         else -> "Sin escanear todavía"
     }
@@ -91,13 +94,15 @@ object UiMapper {
 
     /**
      * [failed]: el ultimo intento de auto-escaneo no termino. Las filas de un escaneo anterior no se muestran bajo ese
-     * titulo, porque parecerian un resultado parcial.
+     * titulo, porque parecerian un resultado parcial; mientras corre uno nuevo, tampoco. [finishedAt] es la hora ya
+     * escrita del escaneo al que pertenecen las filas.
      */
     fun escaneo(
         entries: List<EcuScanEntry>?,
         running: Boolean,
         progressPercent: Int,
         failed: Boolean = false,
+        finishedAt: String? = null,
     ): EscaneoUiState {
         val title = when {
             running -> "Escaneando centralitas…"
@@ -105,7 +110,7 @@ object UiMapper {
             entries == null -> "Listo para escanear"
             else -> "Auto-escaneo completado"
         }
-        val shown = entries.takeUnless { failed }
+        val shown = entries.takeUnless { failed || running }
         val guesses = shown.orEmpty().map { HondaEcuNames.forRequestId(it.info.address.requestId) }
         val rows = if (shown == null) {
             emptyList()
@@ -128,7 +133,10 @@ object UiMapper {
             running = running,
             rows = rows,
             notice = NO_ECU_NOTICE.takeIf { !running && shown != null && shown.isEmpty() },
-            footnote = POSSIBLE_NAMES_FOOTNOTE.takeIf { guesses.any { it != null } },
+            footnote = listOfNotNull(
+                finishedAt?.takeIf { shown != null }?.let { "Escaneo terminado $it." },
+                POSSIBLE_NAMES_FOOTNOTE.takeIf { guesses.any { it != null } },
+            ).joinToString(" ").ifEmpty { null },
         )
     }
 
@@ -138,12 +146,12 @@ object UiMapper {
         else -> "Centralita sin identificar"
     }
 
-    /** [connected]: hay sesion abierta, asi que una lista ausente es una lectura sin respuesta, no "sin leer". */
+    /** [readAttempted]: ya se ha intentado leer, asi que una lista ausente es una lectura sin respuesta, no "sin leer". */
     fun fallos(
         snapshot: ObdSnapshot,
         selected: DtcListKind,
         loading: Boolean,
-        connected: Boolean = false,
+        readAttempted: Boolean = false,
     ): FallosUiState {
         val list = when (selected) {
             DtcListKind.ALMACENADOS -> snapshot.stored
@@ -152,7 +160,7 @@ object UiMapper {
         }
         val emptyReason = when {
             list != null -> DtcEmptyReason.SIN_CODIGOS
-            connected || snapshot.supportedPids.isNotEmpty() || snapshot.hasDiagnosticAnswer -> DtcEmptyReason.SIN_RESPUESTA
+            readAttempted || snapshot.supportedPids.isNotEmpty() || snapshot.hasDiagnosticAnswer -> DtcEmptyReason.SIN_RESPUESTA
             else -> DtcEmptyReason.SIN_LEER
         }
         // Regla propia y orientativa (documentada en README): un codigo almacenado o permanente es "critico"

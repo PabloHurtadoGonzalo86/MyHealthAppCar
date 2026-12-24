@@ -29,8 +29,8 @@ class UiMapperTimeTest {
 
     @Test
     fun aScanThatCouldNotRereadTheCarDoesNotDateOlderData() {
-        assertEquals("Última lectura · hoy 14:26", text(at(24, 9, 5), at(24, 14, 26)))
-        assertEquals("Última lectura · hoy 09:05", text(at(24, 14, 26), at(24, 9, 5)))
+        assertEquals("Última lectura · hoy 14:26 · escaneo hoy 09:05", text(at(24, 9, 5), at(24, 14, 26)))
+        assertEquals("Última lectura · hoy 09:05 · escaneo hoy 14:26", text(at(24, 14, 26), at(24, 9, 5)))
         assertEquals("Último escaneo · hoy 14:26", text(at(24, 14, 26), at(24, 14, 26)))
         assertEquals("Último escaneo · hoy 09:05", text(at(24, 9, 5), null))
     }
