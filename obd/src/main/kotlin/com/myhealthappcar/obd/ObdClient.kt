@@ -34,6 +34,9 @@ public class ObdClient(private val transport: ObdTransport) {
     /** The adapter may still address, or listen to, a single ECU: a plain request would not reach the whole vehicle. */
     private var headerChanged = false
     private var filterChanged = false
+
+    /** The adapter may still have the short timeout of a scan. */
+    private var timeoutChanged = false
     private var consecutiveProbeTimeouts = 0
 
     // ------------------------------------------------------------------------------------------ connection
@@ -57,6 +60,7 @@ public class ObdClient(private val transport: ObdTransport) {
         val version = resetAdapter()
         headerChanged = false // ATZ restored the defaults
         filterChanged = false
+        timeoutChanged = false
         atOk("ATE0")
         atOk("ATL0", essential = false)
         atOk("ATS1", essential = false)
@@ -313,7 +317,7 @@ public class ObdClient(private val transport: ObdTransport) {
         try {
             val obdResponders = when (can) {
                 CanAddressing.ELEVEN_BIT -> {
-                    atOk("ATST$SCAN_TIMEOUT_ST")
+                    selectScanTimeout()
                     emptySet<Int?>()
                 }
                 CanAddressing.TWENTY_NINE_BIT -> prepareTwentyNineBitScan()
@@ -360,7 +364,7 @@ public class ObdClient(private val transport: ObdTransport) {
         } catch (ignored: ObdTimeoutException) {
             emptySet() // No functional responder; the candidates are still asked one by one.
         }
-        atOk("ATST$SCAN_TIMEOUT_ST")
+        selectScanTimeout()
         // If the adapter rejects the wildcard its default filter does; either way each answer's id is checked.
         if (!selectFilter("ATCRA18DAF1XX", essential = false)) atOk("ATCRA", essential = false)
         return responders
@@ -450,7 +454,7 @@ public class ObdClient(private val transport: ObdTransport) {
         try {
             if (atOk(can.functionalHeaderCommand, essential = false)) headerChanged = false
             if (atOk("ATCRA", essential = false)) filterChanged = false
-            if (restoreTimeout) atOk("ATST00", essential = false)
+            if (restoreTimeout && atOk("ATST00", essential = false)) timeoutChanged = false
         } catch (ignored: ObdTimeoutException) {
             // The adapter is not answering; ensureFunctionalDefaults tries again before the next request.
         } catch (ignored: ObdProtocolException) {
@@ -461,6 +465,11 @@ public class ObdClient(private val transport: ObdTransport) {
     private suspend fun selectHeader(command: String) {
         headerChanged = true
         atOk(command)
+    }
+
+    private suspend fun selectScanTimeout() {
+        timeoutChanged = true
+        atOk("ATST$SCAN_TIMEOUT_ST")
     }
 
     /** Sets a receive filter; when the adapter rejects it, the previous one is still in place. */
@@ -479,11 +488,13 @@ public class ObdClient(private val transport: ObdTransport) {
 
     /**
      * Before a functional request: if the restoration after a scan or a UDS read failed, tries it again, and refuses to go on
-     * without it. Otherwise the "no codes" of a single ECU would pass for that of the whole vehicle.
+     * without it. Otherwise the "no codes" of a single ECU would pass for that of the whole vehicle. The timeout is tried
+     * once more too, but a short one only leaves values unread, so it does not block.
      */
     private suspend fun ensureFunctionalDefaults() {
-        if (!headerChanged && !filterChanged) return
+        if (!headerChanged && !filterChanged && !timeoutChanged) return
         addressing?.let { restoreFunctionalDefaults(it, restoreTimeout = true) }
+        timeoutChanged = false
         if (headerChanged || filterChanged) {
             throw ObdProtocolException("El adaptador no ha vuelto a su configuración normal. Desconecta y vuelve a conectar.")
         }

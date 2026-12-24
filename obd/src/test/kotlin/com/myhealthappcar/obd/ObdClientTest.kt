@@ -409,6 +409,15 @@ class ObdClientTest {
     }
 
     @Test
+    fun theNormalTimeoutIsTriedOnceMoreAfterAScanAndDoesNotBlock() = runTest {
+        val rig = rig29("ATST00" replies "?\r\r", "03" replies elmText(frame("18DAF110", 0x43, 0x00)))
+        rig.client.scanEcus(0x18DA10F1..0x18DA10F1)
+        val before = rig.transport.sent.size
+        repeat(2) { assertNotNull(rig.client.readDtcReport(DtcKind.STORED)) }
+        assertEquals(listOf("ATSHDB33F1", "ATCRA", "ATST00", "03", "03"), rig.transport.sent.drop(before))
+    }
+
+    @Test
     fun anAdapterWithoutReceiveFiltersStillReadsTheVehicleAfterAScan() = runTest {
         val rig = rig29(
             "ATCRA18DAF1XX" replies "?\r\r",
