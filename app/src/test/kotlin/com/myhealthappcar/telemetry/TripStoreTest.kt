@@ -8,6 +8,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
 
 class TripStoreTest {
     @get:Rule
@@ -64,6 +65,24 @@ class TripStoreTest {
         store.setAside(store.pending().single())
         assertEquals(0, store.pending().size)
         assertEquals(1, folder.root.listFiles().orEmpty().size)
+        store.retryRejected()
+        assertEquals(1L, store.read(store.pending().single())?.lastSeq)
+    }
+
+    @Test
+    fun `los trozos de un viaje salen en orden aunque el reloj vaya hacia atras`() {
+        val store = TripStore(folder.root, maxEvents = 1)
+        store.begin("viaje")
+        repeat(12) { store.append(event(it.toLong())) }
+        store.pending().forEachIndexed { index, file -> file.setLastModified(1_000_000L - index * 10_000L) }
+        assertEquals((1L..12L).toList(), store.pending().map { store.read(it)?.lastSeq })
+    }
+
+    @Test(expected = IOException::class)
+    fun `con poco espacio libre no se graba`() {
+        val store = TripStore(folder.root, minFreeBytes = Long.MAX_VALUE)
+        store.begin("viaje")
+        store.append(event(0))
     }
 
     @Test

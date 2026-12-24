@@ -2,6 +2,7 @@ package com.myhealthappcar.ui
 
 import com.myhealthappcar.telemetry.TelemetryStatus
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -26,6 +27,19 @@ class TripLoopTest {
         // 3 intentos hasta recuperarla y, desde ahi, 10 minutos a uno cada 10 s.
         assertEquals(3 + 60, lost)
         assertEquals(630_000L, currentTime)
+    }
+
+    @Test
+    fun `una caida tras dos horas de viaje tambien se reintenta`() = runTest {
+        var attempts = 0
+        val connect = suspend {
+            attempts++
+            if (attempts <= 2) delay(7_200_000)
+            attempts <= 2
+        }
+        keepConnected(connect = connect, now = { currentTime }, onLost = {})
+        // Dos sesiones de dos horas y, tras la segunda, 10 minutos de intentos cada 10 s.
+        assertEquals(2 + 60, attempts)
     }
 
     @Test
