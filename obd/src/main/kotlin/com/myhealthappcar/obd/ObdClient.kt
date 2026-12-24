@@ -30,6 +30,10 @@ public class ObdClient(private val transport: ObdTransport) {
     private var parser = ElmResponseParser(headersOn = true, idBits = null)
     private var addressing: CanAddressing? = null
     private var desynchronized = false
+
+    /** The adapter may still address, or listen to, a single ECU: a plain request would not reach the whole vehicle. */
+    private var headerChanged = false
+    private var filterChanged = false
     private var consecutiveProbeTimeouts = 0
 
     // ------------------------------------------------------------------------------------------ connection
@@ -51,6 +55,8 @@ public class ObdClient(private val transport: ObdTransport) {
         parser = ElmResponseParser(headersOn = true, idBits = null)
 
         val version = resetAdapter()
+        headerChanged = false // ATZ restored the defaults
+        filterChanged = false
         atOk("ATE0")
         atOk("ATL0", essential = false)
         atOk("ATS1", essential = false)
@@ -103,6 +109,7 @@ public class ObdClient(private val transport: ObdTransport) {
      * includes the bitmap PIDs themselves (e.g. 0x20) when they are flagged.
      */
     public suspend fun supportedPids(): Set<Int> = lock.withLock {
+        ensureFunctionalDefaults()
         val supported = LinkedHashSet<Int>()
         var base = 0
         while (base <= LAST_BITMAP_PID) {
@@ -131,6 +138,7 @@ public class ObdClient(private val transport: ObdTransport) {
     public suspend fun readPid(pid: Int): PidReading? = lock.withLock {
         require(pid in 0..0xFF) { "PID fuera de rango: $pid" }
         val definition = PidTable.definition(pid) ?: return@withLock null
+        ensureFunctionalDefaults()
         val reply = request(listOf(0x01, pid))
         reply.failIfUnusable("PID ${pid.toHex2()}")
         val answer = reply.messages
@@ -145,6 +153,7 @@ public class ObdClient(private val transport: ObdTransport) {
      * ECUs that answer (see [ReadinessDecoder.merge]).
      */
     public suspend fun readiness(): ReadinessStatus = lock.withLock {
+        ensureFunctionalDefaults()
         val reply = request(listOf(0x01, 0x01))
         reply.failIfUnusable("Estado de monitores (PID 01)")
         val answers = reply.messages
@@ -164,6 +173,10 @@ public class ObdClient(private val transport: ObdTransport) {
      * (duplicate codes are reported once) and reassembling multi-frame replies. On CAN every reply is
      * `<SID> <count> <DTC pairs...>` (datasheet p. 35). Returns null when no ECU answered at all, which is different from
      * "answered, no codes".
+     *
+     * An empty list is only returned when every answer was complete. If no code was read but an answer was cut short, came
+     * with an adapter error, announced codes it did not contain, or was negative (other than serviceNotSupported), whether
+     * there are codes is unknown and an [ObdProtocolException] is thrown.
      */
     public suspend fun readDtcReport(kind: DtcKind): DtcReport? = lock.withLock {
         val (mode, responseSid) = when (kind) {
@@ -171,6 +184,7 @@ public class ObdClient(private val transport: ObdTransport) {
             DtcKind.PENDING -> 0x07 to 0x47
             DtcKind.PERMANENT -> 0x0A to 0x4A
         }
+        ensureFunctionalDefaults()
         val reply = request(listOf(mode))
         reply.failIfUnusable("Lectura de DTC (servicio ${mode.toHex2()})")
         val answers = reply.messages.filter { it.data.size >= 2 && it.data[0] == responseSid }
@@ -182,7 +196,21 @@ public class ObdClient(private val transport: ObdTransport) {
             if (id != null && id !in ecuIds) ecuIds.add(id)
             for (dtc in DtcDecoder.decodeObdPayload(answer.data, hasCountByte = true)) merged.putIfAbsent(dtc.code, dtc)
         }
+        if (merged.isEmpty() && !reply.isConclusive(mode, answers)) {
+            throw ObdProtocolException("Lectura de DTC (servicio ${mode.toHex2()}): respuesta incompleta")
+        }
         DtcReport(merged.values.toList(), ecuIds)
+    }
+
+    /** Whether the [answers] to a DTC request, none of which has a code, prove that there are none. */
+    private fun ParsedReply.isConclusive(mode: Int, answers: List<CanMessage>): Boolean {
+        val answered = answers.map { it.canId }.toSet()
+        val refused = messages.any {
+            it.data.size >= 3 && it.data[0] == UdsDefinitions.NEGATIVE_RESPONSE && it.data[1] == mode &&
+                it.data[2] != NRC_SERVICE_NOT_SUPPORTED && it.canId !in answered
+        }
+        val announcedCodes = answers.any { it.data[1] > 0 }
+        return incompleteMessages == 0 && errors.all { it == ElmError.NO_DATA } && !refused && !announcedCodes
     }
 
     // ------------------------------------------------------------------------------------------ mode 09
@@ -192,6 +220,7 @@ public class ObdClient(private val transport: ObdTransport) {
      * answers is not 17 letters/digits.
      */
     public suspend fun readVin(): String? = lock.withLock {
+        ensureFunctionalDefaults()
         val reply = request(listOf(0x09, 0x02))
         reply.failIfUnusable("VIN")
         for (message in reply.messages) {
@@ -232,8 +261,8 @@ public class ObdClient(private val transport: ObdTransport) {
         val can = requireCanAddressing()
         can.requireValid(ecu)
         try {
-            atOk(can.headerCommand(ecu.requestId))
-            atOk(can.receiveFilterCommand(ecu.responseId))
+            selectHeader(can.headerCommand(ecu.requestId))
+            selectFilter(can.receiveFilterCommand(ecu.responseId))
             readUdsDtcsSelected(ecu)
         } finally {
             withContext(NonCancellable) { restoreFunctionalDefaults(can, restoreTimeout = false) }
@@ -279,6 +308,7 @@ public class ObdClient(private val transport: ObdTransport) {
         val can = requireCanAddressing()
         val candidates = (candidateRequestIds ?: can.defaultScanCandidates).toList()
         val found = ArrayList<EcuInfo>()
+        ensureFunctionalDefaults()
         consecutiveProbeTimeouts = 0
         try {
             val obdResponders = when (can) {
@@ -306,8 +336,8 @@ public class ObdClient(private val transport: ObdTransport) {
 
     private suspend fun probeElevenBitEcu(requestId: Int): EcuInfo? {
         val filter = UdsDefinitions.expectedResponseId(requestId)?.toHex3() ?: "${requestId.toHex3()[0]}XX"
-        atOk(CanAddressing.ELEVEN_BIT.headerCommand(requestId))
-        atOk("ATCRA$filter")
+        selectHeader(CanAddressing.ELEVEN_BIT.headerCommand(requestId))
+        selectFilter("ATCRA$filter")
 
         val udsAnswer = probe(UdsDefinitions.REQUEST_TESTER_PRESENT)?.messages?.firstOrNull { isTesterPresentAnswer(it) }
         val obdAnswer = probe(listOf(0x01, 0x00))?.messages?.firstOrNull { isSupportedPidsAnswer(it) }
@@ -332,13 +362,13 @@ public class ObdClient(private val transport: ObdTransport) {
         }
         atOk("ATST$SCAN_TIMEOUT_ST")
         // If the adapter rejects the wildcard its default filter does; either way each answer's id is checked.
-        if (!atOk("ATCRA18DAF1XX", essential = false)) atOk("ATCRA", essential = false)
+        if (!selectFilter("ATCRA18DAF1XX", essential = false)) atOk("ATCRA", essential = false)
         return responders
     }
 
     private suspend fun probeTwentyNineBitEcu(requestId: Int, obdResponders: Set<Int?>): EcuInfo? {
         val responseId = CanAddressing.responseIdFor29Bit(requestId)
-        atOk(CanAddressing.TWENTY_NINE_BIT.headerCommand(requestId))
+        selectHeader(CanAddressing.TWENTY_NINE_BIT.headerCommand(requestId))
 
         val respondedToUds = probe(UdsDefinitions.REQUEST_TESTER_PRESENT)?.messages
             ?.any { it.canId == responseId && isTesterPresentAnswer(it) } == true
@@ -418,13 +448,44 @@ public class ObdClient(private val transport: ObdTransport) {
      */
     private suspend fun restoreFunctionalDefaults(can: CanAddressing, restoreTimeout: Boolean) {
         try {
-            atOk(can.functionalHeaderCommand, essential = false)
-            atOk("ATCRA", essential = false)
+            if (atOk(can.functionalHeaderCommand, essential = false)) headerChanged = false
+            if (atOk("ATCRA", essential = false)) filterChanged = false
             if (restoreTimeout) atOk("ATST00", essential = false)
         } catch (ignored: ObdTimeoutException) {
-            // Best effort: the adapter is not answering; the next command will surface the problem.
+            // The adapter is not answering; ensureFunctionalDefaults tries again before the next request.
         } catch (ignored: ObdProtocolException) {
             // Best effort.
+        }
+    }
+
+    private suspend fun selectHeader(command: String) {
+        headerChanged = true
+        atOk(command)
+    }
+
+    /** Sets a receive filter; when the adapter rejects it, the previous one is still in place. */
+    private suspend fun selectFilter(command: String, essential: Boolean = true): Boolean {
+        val before = filterChanged
+        filterChanged = true
+        val accepted = try {
+            atOk(command, essential)
+        } catch (rejected: ObdProtocolException) {
+            filterChanged = before
+            throw rejected
+        }
+        if (!accepted) filterChanged = before
+        return accepted
+    }
+
+    /**
+     * Before a functional request: if the restoration after a scan or a UDS read failed, tries it again, and refuses to go on
+     * without it. Otherwise the "no codes" of a single ECU would pass for that of the whole vehicle.
+     */
+    private suspend fun ensureFunctionalDefaults() {
+        if (!headerChanged && !filterChanged) return
+        addressing?.let { restoreFunctionalDefaults(it, restoreTimeout = true) }
+        if (headerChanged || filterChanged) {
+            throw ObdProtocolException("El adaptador no ha vuelto a su configuración normal. Desconecta y vuelve a conectar.")
         }
     }
 
@@ -453,7 +514,7 @@ public class ObdClient(private val transport: ObdTransport) {
         if (essential) {
             val error = lines.firstNotNullOfOrNull { ElmResponseParser.errorOf(it.uppercase()) }
             val detail = error?.userMessage ?: lines.joinToString(" / ").ifEmpty { "sin respuesta" }
-            throw ObdProtocolException("El adaptador rechazó $command: $detail")
+            throw ObdProtocolException("El adaptador no ha aceptado un ajuste necesario ($command: $detail)")
         }
         return false
     }

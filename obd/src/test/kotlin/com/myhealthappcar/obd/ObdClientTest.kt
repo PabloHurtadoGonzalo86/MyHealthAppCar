@@ -357,6 +357,68 @@ class ObdClientTest {
 
     // ------------------------------------------------------------------ VIN
 
+    @Test
+    fun anEmptyListIsNotTrustedWhenAnotherEcuAnswerIsMissing() = runTest {
+        val clean = frame("7E8", 0x43, 0x00)
+        val inconclusive = listOf(
+            elmText(clean, "7E9 10 08 43 03 01 71 01 72"), // the consecutive frame never arrives
+            elmText(clean, frame("7E9", 0x7F, 0x03, 0x22)), // conditionsNotCorrect
+            elmText(clean, "BUFFER FULL"),
+            elmText(frame("7E8", 0x43, 0x02)), // announces two codes, contains none
+        )
+        for (text in inconclusive) {
+            val client = rig("03" replies text).client
+            expectThrows<ObdProtocolException> { client.readDtcReport(DtcKind.STORED) }
+        }
+    }
+
+    @Test
+    fun anEmptyListIsTrustedWhenTheOtherEcuDoesNotOfferTheServiceOrAnswersLater() = runTest {
+        val clean = frame("7E8", 0x43, 0x00)
+        for (text in listOf(
+            elmText(clean, frame("7E9", 0x7F, 0x03, 0x11)),
+            elmText(frame("7E8", 0x7F, 0x03, 0x78), clean),
+        )) {
+            val report = rig("03" replies text).client.readDtcReport(DtcKind.STORED)
+            assertEquals(emptyList<Dtc>(), checkNotNull(report).dtcs)
+        }
+    }
+
+    @Test
+    fun codesAreStillReportedWhenAnotherAnswerIsIncomplete() = runTest {
+        val text = elmText(frame("7E8", 0x43, 0x01, 0x03, 0x00), "7E9 10 08 43 03 01 71 01 72")
+        val report = rig("03" replies text).client.readDtcReport(DtcKind.STORED)
+        assertEquals(listOf("P0300"), checkNotNull(report).dtcs.map { it.code })
+    }
+
+    @Test
+    fun aFailedRestorationIsRetriedBeforeTheNextRequest() = runTest {
+        val rig = rig("ATSH7DF".repliesInOrder(null, "OK\r\r"), "03" replies elmText(frame("7E8", 0x43, 0x00)))
+        rig.client.readUdsDtcs(EcuAddress(0x7E0, 0x7E8))
+        val before = rig.transport.sent.size
+        assertNotNull(rig.client.readDtcReport(DtcKind.STORED))
+        assertEquals(listOf("ATSH7DF", "ATCRA", "ATST00", "03"), rig.transport.sent.drop(before))
+    }
+
+    @Test
+    fun nothingIsReadFromTheVehicleWhileTheAdapterStillListensToOneEcu() = runTest {
+        val rig = rig("ATCRA" replies "STOPPED\r\r", "03" replies elmText(frame("7E8", 0x43, 0x00)))
+        rig.client.readUdsDtcs(EcuAddress(0x7E0, 0x7E8))
+        expectThrows<ObdProtocolException> { rig.client.readDtcReport(DtcKind.STORED) }
+        assertFalse("03" in rig.sentSince())
+    }
+
+    @Test
+    fun anAdapterWithoutReceiveFiltersStillReadsTheVehicleAfterAScan() = runTest {
+        val rig = rig29(
+            "ATCRA18DAF1XX" replies "?\r\r",
+            "ATCRA" replies "?\r\r",
+            "03" replies elmText(frame("18DAF110", 0x43, 0x00)),
+        )
+        rig.client.scanEcus(0x18DA10F1..0x18DA10F1)
+        assertNotNull(rig.client.readDtcReport(DtcKind.STORED))
+    }
+
     private fun vinFrames(payload: List<Int>): String = elmText(*isoTpLines("7E8", payload).toTypedArray())
 
     @Test
