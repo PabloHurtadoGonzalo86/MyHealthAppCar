@@ -558,8 +558,7 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Un paso del auto-escaneo del viaje. Al acabar se publica y se graba igual que uno pedido a mano. */
     private suspend fun advanceAutoScan(current: DiagnosticsSession, stopped: Boolean) {
-        if (autoScan.status !is AutoScanStatus.Pending) return
-        autoScan.advance(current, stopped, System::currentTimeMillis)
+        if (!autoScan.advance(current, stopped, System::currentTimeMillis)) return
         val status = autoScan.status
         _core.update { it.autoScanned(status) }
         when (status) {
@@ -693,7 +692,8 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
                 if (!_core.value.demoMode) {
                     telemetry.record("scan", scanData(entries))
                     autoScan.replaceWith(entries, System.currentTimeMillis())
-                    _core.update { it.copy(autoScan = autoScan.status) }
+                    // Sin auto-escaneo del viaje (CAN de 11 bits) no hay fila que actualizar.
+                    _core.update { it.copy(autoScan = it.autoScan?.let { autoScan.status }) }
                 }
                 val refreshed = refreshSnapshot(current)
                 if (refreshed != null) live.update(refreshed.readings)

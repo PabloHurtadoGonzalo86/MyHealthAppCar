@@ -102,11 +102,11 @@ private fun autoScanText(status: AutoScanStatus, connection: ConnectionStatus): 
     is AutoScanStatus.Done -> scanSummary(status.entries)
 }
 
-/** «12 centralitas · sin fallos · 3 sin leer»: una que contesta pero no da sus codigos no cuenta como sana. */
+/** «12 centralitas · sin fallos · 3 sin leer»: una sin codigos leidos, por lo que sea, no cuenta como sana. */
 private fun scanSummary(entries: List<EcuScanEntry>): String {
     if (entries.isEmpty()) return "Ninguna centralita ha respondido"
     val faults = entries.sumOf { it.udsFaultCount ?: 0 }
-    val unread = entries.count { it.codesUnread }
+    val unread = entries.count { it.udsFaultCount == null }
     return listOfNotNull(
         if (entries.size == 1) "1 centralita" else "${entries.size} centralitas",
         when (faults) {

@@ -181,6 +181,15 @@ class AutoScanTest {
     }
 
     @Test
+    fun `uno a mano que termina a mitad de un paso no se pisa`() = runTest {
+        val session = connected()
+        val scan = AutoScan()
+        car.broken = { if (it.startsWith("010D")) scan.replaceWith(emptyList(), atMillis = 3L); null }
+        assertFalse(scan.advance(session, stopped = true) { 7L })
+        assertEquals(AutoScanStatus.Done(emptyList(), 3L), scan.status)
+    }
+
+    @Test
     fun `la fila de Conexion cuenta como va`() {
         fun row(status: AutoScanStatus?, connection: ConnectionStatus = ConnectionStatus.CONECTADO, demo: Boolean = false) =
             AppCore(demoMode = demo, connection = connection, autoScan = status)
@@ -198,12 +207,13 @@ class AutoScanTest {
         assertEquals("Sin terminar · 42 %", row(pending, ConnectionStatus.DESCONECTADO))
         assertEquals("No completado", row(AutoScanStatus.Failed))
         assertEquals("Ninguna centralita ha respondido", row(AutoScanStatus.Done(emptyList(), 0)))
-        val clean = AutoScanStatus.Done(listOf(ecu(0), ecu(null, uds = false)), 0)
+        val clean = AutoScanStatus.Done(listOf(ecu(0), ecu(0)), 0)
         assertEquals("2 centralitas · sin fallos", row(clean))
         assertEquals("2 centralitas · sin fallos", row(clean, ConnectionStatus.DESCONECTADO))
         val faulty = AutoScanStatus.Done(listOf(ecu(1), ecu(0), ecu(null)), 0)
         assertEquals("3 centralitas · 1 fallo · 1 sin leer", row(faulty))
         // Sin leer ninguna no se sabe si tienen fallos: no se dice que no.
+        assertEquals("1 centralita · 1 sin leer", row(AutoScanStatus.Done(listOf(ecu(null, uds = false)), 0)))
         assertEquals("2 centralitas · 2 sin leer", row(AutoScanStatus.Done(listOf(ecu(null), ecu(null)), 0)))
     }
 }

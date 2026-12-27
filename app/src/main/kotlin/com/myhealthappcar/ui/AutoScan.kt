@@ -44,16 +44,21 @@ internal class AutoScan(candidates: List<Int> = CANDIDATES) {
     var status: AutoScanStatus = AutoScanStatus.Pending(percent = 0, waiting = false)
         private set
 
-    /** [stopped] tiene que salir de una lectura de velocidad recien hecha: sin ella, el coche cuenta como en marcha. */
-    suspend fun advance(session: DiagnosticsSession, stopped: Boolean, now: () -> Long) {
-        if (status !is AutoScanStatus.Pending) return
+    /**
+     * [stopped] tiene que salir de una lectura de velocidad recien hecha: sin ella, el coche cuenta como en marcha. Devuelve
+     * si [status] sale de este paso; no si ya habia acabado o si uno hecho a mano ha terminado mientras tanto.
+     */
+    suspend fun advance(session: DiagnosticsSession, stopped: Boolean, now: () -> Long): Boolean {
+        if (status !is AutoScanStatus.Pending) return false
         if (stopped) step(session)
+        if (status !is AutoScanStatus.Pending) return false
         status = when {
             failedSteps >= MAX_FAILED_STEPS -> AutoScanStatus.Failed
             pending.isEmpty() && unread.isEmpty() ->
                 AutoScanStatus.Done(entries.sortedBy { it.info.address.requestId }, now())
             else -> AutoScanStatus.Pending(percent(), waiting = !stopped)
         }
+        return true
     }
 
     /** El usuario ha hecho el suyo a mano en este viaje: no hace falta otro. */
