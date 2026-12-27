@@ -2,6 +2,7 @@ package com.myhealthappcar.ui
 
 import com.myhealthappcar.data.bluetooth.AdapterCandidate
 import com.myhealthappcar.data.bluetooth.AdapterKind
+import com.myhealthappcar.diag.EcuScanEntry
 import com.myhealthappcar.diag.UiMapper
 import com.myhealthappcar.telemetry.LocationAccess
 import com.myhealthappcar.telemetry.TelemetryStatus
@@ -70,6 +71,7 @@ fun AppCore.conexionState(
         val lastContact = lastContactMillis?.let { UiMapper.whenText(it, nowMillis, zone) }
         add(ConnectionDetail("Último contacto", lastContact ?: NO_VALUE))
         error?.let { add(ConnectionDetail("Último error", it)) }
+        if (!demoMode) autoScan?.let { add(ConnectionDetail("Auto-escaneo", autoScanText(it, connection))) }
         if (!demoMode) addAll(tripDetails(telemetry, locationAccess, serverLinkRejected, nowMillis, zone))
     }
     return ConexionUiState(
@@ -84,6 +86,36 @@ fun AppCore.conexionState(
         serverSetup = !demoMode,
         locationBlocked = !demoMode && locationAccess != LocationAccess.PRECISE,
     )
+}
+
+private fun autoScanText(status: AutoScanStatus, connection: ConnectionStatus): String = when (status) {
+    is AutoScanStatus.Pending -> {
+        val state = when {
+            connection == ConnectionStatus.DESCONECTADO -> "Sin terminar"
+            connection == ConnectionStatus.CONECTANDO -> "En pausa"
+            status.waiting -> "En pausa hasta parar"
+            else -> "En curso"
+        }
+        "$state · ${status.percent} %"
+    }
+    AutoScanStatus.Failed -> "No completado"
+    is AutoScanStatus.Done -> scanSummary(status.entries)
+}
+
+/** «12 centralitas · sin fallos · 3 sin leer»: una que contesta pero no da sus codigos no cuenta como sana. */
+private fun scanSummary(entries: List<EcuScanEntry>): String {
+    if (entries.isEmpty()) return "Ninguna centralita ha respondido"
+    val faults = entries.sumOf { it.udsFaultCount ?: 0 }
+    val unread = entries.count { it.codesUnread }
+    return listOfNotNull(
+        if (entries.size == 1) "1 centralita" else "${entries.size} centralitas",
+        when (faults) {
+            0 -> "sin fallos".takeIf { unread < entries.size }
+            1 -> "1 fallo"
+            else -> "$faults fallos"
+        },
+        "$unread sin leer".takeIf { unread > 0 },
+    ).joinToString(" · ")
 }
 
 private fun tripDetails(

@@ -34,6 +34,9 @@ object HondaEcuNames {
         0xEF to PossibleEcu("Posible: pasarela (gateway)"),
     )
 
+    /** Las direcciones con nombre propuesto, en el orden de la lista. */
+    val addresses: Set<Int> get() = BY_ADDRESS.keys
+
     /** Parte fija de un identificador fisico de peticion de 29 bits: `18 DA <destino> F1`. */
     private const val PHYSICAL_REQUEST = 0x18DA00F1
     private val FIXED_BITS = 0xFFFF00FF.toInt()

@@ -391,7 +391,7 @@ public class ObdClient(private val transport: ObdTransport) {
      * @throws ObdTimeoutException after three consecutive probes without any adapter answer.
      */
     public suspend fun scanEcus(
-        candidateRequestIds: IntProgression? = null,
+        candidateRequestIds: Iterable<Int>? = null,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): List<EcuInfo> = lock.withLock {
         val can = requireCanAddressing()

@@ -1,0 +1,209 @@
+package com.myhealthappcar.ui
+
+import com.myhealthappcar.diag.DiagnosticsSession
+import com.myhealthappcar.diag.EcuScanEntry
+import com.myhealthappcar.obd.EcuAddress
+import com.myhealthappcar.obd.EcuInfo
+import com.myhealthappcar.obd.ObdClient
+import com.myhealthappcar.obd.ObdTimeoutException
+import com.myhealthappcar.obd.ObdTransport
+import com.myhealthappcar.obd.SimulatedAddressing
+import com.myhealthappcar.obd.SimulatedElmTransport
+import com.myhealthappcar.obd.SimulatedScenario
+import com.myhealthappcar.ui.model.ConnectionStatus
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+import java.time.ZoneOffset
+
+class AutoScanTest {
+    /** El simulador de 29 bits con lo que se le manda apuntado; [broken] puede fallar en vez de contestar a una orden. */
+    private class LoggedTransport : ObdTransport {
+        private val car = SimulatedElmTransport(SimulatedScenario.WITH_SAMPLE_FAULTS, SimulatedAddressing.TWENTY_NINE_BIT)
+        val sent = ArrayList<String>()
+        var broken: (String) -> Exception? = { null }
+
+        /** Contacto quitado: el adaptador sigue ahi y el coche no contesta a nada. */
+        var ignitionOff = false
+
+        override suspend fun open() = car.open()
+
+        override suspend fun send(command: String) {
+            sent += command
+            car.send(command)
+        }
+
+        override suspend fun readResponse(timeoutMs: Long): String {
+            val answer = car.readResponse(timeoutMs)
+            broken(sent.last())?.let { throw it }
+            return if (ignitionOff && !sent.last().startsWith("AT")) "NO DATA\r\r" else answer
+        }
+
+        override suspend fun close() = car.close()
+
+        /** Las direcciones sondeadas, en orden. */
+        fun probed(): List<String> = sent.zipWithNext().filter { it.second == "3E00" }.map { it.first.removePrefix("ATSH") }
+    }
+
+    private val car = LoggedTransport()
+
+    private suspend fun connected() = DiagnosticsSession(ObdClient(car)).also {
+        it.connect()
+        car.sent.clear()
+    }
+
+    private suspend fun AutoScan.go(session: DiagnosticsSession, stopped: Boolean = true) = advance(session, stopped) { 7L }
+
+    private suspend fun AutoScan.finish(session: DiagnosticsSession): AutoScanStatus {
+        repeat(1000) { if (status is AutoScanStatus.Pending) go(session) }
+        return status
+    }
+
+    @Test
+    fun `en marcha no se manda nada`() = runTest {
+        val session = connected()
+        val scan = AutoScan()
+        repeat(5) { scan.go(session, stopped = false) }
+        assertEquals(emptyList<String>(), car.sent)
+        assertEquals(AutoScanStatus.Pending(percent = 0, waiting = true), scan.status)
+    }
+
+    @Test
+    fun `da lo mismo que el auto-escaneo a mano`() = runTest {
+        val session = connected()
+        val manual = session.scanEcus {}
+        assertTrue(manual.any { (it.udsFaultCount ?: 0) > 0 })
+        assertEquals(AutoScanStatus.Done(manual, 7L), AutoScan().finish(session))
+    }
+
+    @Test
+    fun `empieza por frenos, direccion y airbags y lee sus codigos antes de seguir`() = runTest {
+        val session = connected()
+        val scan = AutoScan()
+        scan.go(session)
+        assertEquals(listOf("DA28F1", "DA2AF1", "DA2BF1", "DA30F1", "DA53F1"), car.probed().take(5))
+        // En el simulador contestan 28 y 53: antes del siguiente lote se piden sus codigos.
+        val probedFirst = car.probed().size
+        repeat(2) { scan.go(session) }
+        assertEquals(probedFirst, car.probed().size)
+        assertEquals(2, car.sent.count { it == "1902FF" })
+    }
+
+    @Test
+    fun `se queda en pausa al arrancar y al parar sigue sin repetir ninguna direccion`() = runTest {
+        val session = connected()
+        val scan = AutoScan()
+        repeat(6) { scan.go(session) }
+        val before = car.sent.size
+        val percent = (scan.status as AutoScanStatus.Pending).percent
+        assertTrue(percent > 0)
+        repeat(10) { scan.go(session, stopped = false) }
+        assertEquals(before, car.sent.size)
+        assertEquals(AutoScanStatus.Pending(percent, waiting = true), scan.status)
+        scan.finish(session)
+        // Todas menos F1, que es el propio equipo de diagnostico.
+        assertEquals(255, car.probed().size)
+        assertEquals(255, car.probed().toSet().size)
+    }
+
+    @Test
+    fun `tras tres pasos fallidos se deja, sin tumbar el viaje`() = runTest {
+        val session = connected()
+        car.broken = { if (it == "3E00") ObdTimeoutException("sin respuesta") else null }
+        val scan = AutoScan()
+        assertEquals(AutoScanStatus.Failed, scan.finish(session))
+        // Cada paso se corta solo al tercer silencio seguido.
+        assertEquals(9, car.probed().size)
+        car.broken = { null }
+        scan.go(session)
+        assertEquals(9, car.probed().size)
+        assertEquals(setOf(0x0D), session.readPids(listOf(0x0D)).keys)
+    }
+
+    @Test
+    fun `un lote que falla se repite entero`() = runTest {
+        val session = connected()
+        val manual = session.scanEcus {}
+        val scan = AutoScan()
+        car.broken = { if (it == "3E00") ObdTimeoutException("sin respuesta") else null }
+        repeat(2) { scan.go(session) }
+        car.broken = { null }
+        assertEquals(AutoScanStatus.Done(manual, 7L), scan.finish(session))
+    }
+
+    @Test
+    fun `lo sondeado con el contacto ya quitado no cuenta`() = runTest {
+        val session = connected()
+        val manual = session.scanEcus {}
+        val scan = AutoScan()
+        car.ignitionOff = true
+        scan.go(session)
+        assertEquals(AutoScanStatus.Pending(percent = 0, waiting = false), scan.status)
+        car.ignitionOff = false
+        scan.go(session)
+        car.ignitionOff = true
+        scan.go(session) // la primera centralita encontrada no puede dar sus codigos
+        car.ignitionOff = false
+        assertEquals(AutoScanStatus.Done(manual, 7L), scan.finish(session))
+    }
+
+    @Test
+    fun `una conexion perdida se propaga y tras reconectar sigue por donde iba`() = runTest {
+        val manual = connected().scanEcus {}
+        val scan = AutoScan()
+        val first = connected()
+        repeat(6) { scan.go(first) }
+        car.broken = { if (it == "3E00") IOException("enlace perdido") else null }
+        var lost = false
+        try {
+            repeat(3) { scan.go(first) }
+        } catch (_: IOException) {
+            lost = true
+        }
+        assertTrue(lost)
+        car.broken = { null }
+        car.sent.clear()
+        assertEquals(AutoScanStatus.Done(manual, 7L), scan.finish(connected()))
+        assertFalse("DA28F1" in car.probed())
+    }
+
+    @Test
+    fun `uno hecho a mano lo da por hecho`() = runTest {
+        val session = connected()
+        val scan = AutoScan()
+        scan.replaceWith(emptyList(), atMillis = 3L)
+        scan.go(session)
+        assertEquals(AutoScanStatus.Done(emptyList(), 3L), scan.status)
+        assertEquals(emptyList<String>(), car.sent)
+    }
+
+    @Test
+    fun `la fila de Conexion cuenta como va`() {
+        fun row(status: AutoScanStatus?, connection: ConnectionStatus = ConnectionStatus.CONECTADO, demo: Boolean = false) =
+            AppCore(demoMode = demo, connection = connection, autoScan = status)
+                .conexionState(nowMillis = 0, zone = ZoneOffset.UTC).details.singleOrNull { it.label == "Auto-escaneo" }?.value
+
+        fun ecu(faults: Int?, uds: Boolean = true) =
+            EcuScanEntry(EcuInfo(EcuAddress(0x18DA28F1, 0x18DAF128), respondedToObd = !uds, respondedToUds = uds, knownName = null), faults)
+
+        val pending = AutoScanStatus.Pending(percent = 42, waiting = false)
+        assertEquals(null, row(null))
+        assertEquals(null, row(pending, demo = true))
+        assertEquals("En curso · 42 %", row(pending))
+        assertEquals("En pausa hasta parar · 42 %", row(pending.copy(waiting = true)))
+        assertEquals("En pausa · 42 %", row(pending, ConnectionStatus.CONECTANDO))
+        assertEquals("Sin terminar · 42 %", row(pending, ConnectionStatus.DESCONECTADO))
+        assertEquals("No completado", row(AutoScanStatus.Failed))
+        assertEquals("Ninguna centralita ha respondido", row(AutoScanStatus.Done(emptyList(), 0)))
+        val clean = AutoScanStatus.Done(listOf(ecu(0), ecu(null, uds = false)), 0)
+        assertEquals("2 centralitas · sin fallos", row(clean))
+        assertEquals("2 centralitas · sin fallos", row(clean, ConnectionStatus.DESCONECTADO))
+        val faulty = AutoScanStatus.Done(listOf(ecu(1), ecu(0), ecu(null)), 0)
+        assertEquals("3 centralitas · 1 fallo · 1 sin leer", row(faulty))
+        // Sin leer ninguna no se sabe si tienen fallos: no se dice que no.
+        assertEquals("2 centralitas · 2 sin leer", row(AutoScanStatus.Done(listOf(ecu(null), ecu(null)), 0)))
+    }
+}

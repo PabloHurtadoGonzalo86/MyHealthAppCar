@@ -127,19 +127,30 @@ class DiagnosticsSession(private val client: ObdClient) {
         }
         val entries = ArrayList<EcuScanEntry>(found.size)
         for ((index, info) in found.withIndex()) {
-            val faults = if (info.respondedToUds) {
-                when (val result = attempt { client.readUdsDtcs(info.address) }) {
-                    is UdsDtcResult.Ok -> udsFaults(result)
-                    else -> null
-                }
-            } else {
-                null
-            }
-            entries += EcuScanEntry(info, faults?.size, faults.orEmpty().mapTo(LinkedHashSet()) { it.code })
+            entries += readEcuCodes(info)
             onProgress(PROBE_SHARE + (100 - PROBE_SHARE) * (index + 1) / found.size)
         }
         onProgress(100)
         return entries
+    }
+
+    /**
+     * Un trozo del sondeo de [scanEcus]: solo [requestIds]. Null si el adaptador fallo a la mitad, que no es lo mismo que
+     * una lista vacia (nadie contesta en esas direcciones).
+     */
+    suspend fun probeEcus(requestIds: List<Int>): List<EcuInfo>? = attempt { client.scanEcus(requestIds) }
+
+    /** La lista de codigos de una centralita ya encontrada; sin contar si no contesta a UDS o no se pudo leer. */
+    suspend fun readEcuCodes(info: EcuInfo): EcuScanEntry {
+        val faults = if (info.respondedToUds) {
+            when (val result = attempt { client.readUdsDtcs(info.address) }) {
+                is UdsDtcResult.Ok -> udsFaults(result)
+                else -> null
+            }
+        } else {
+            null
+        }
+        return EcuScanEntry(info, faults?.size, faults.orEmpty().mapTo(LinkedHashSet()) { it.code })
     }
 
     private suspend inline fun <T> attempt(block: () -> T): T? = try {

@@ -12,6 +12,8 @@ resumen con puntuación, auto-escaneo de centralitas, datos en vivo y códigos d
 - Con OBD-II estándar se leen: PIDs soportados, datos en vivo, estado de monitores (readiness), códigos
   almacenados/pendientes/permanentes y VIN. Además se sondean los identificadores CAN (de 11 o de 29 bits, según el coche) para descubrir centralitas
   y se lee su lista de códigos por UDS (0x19) solo donde contestan.
+- En cada viaje real por CAN de 29 bits ese auto-escaneo se hace **solo**, una vez y únicamente con el coche parado: si
+  arrancas se queda en pausa y sigue en la siguiente parada. En «Conexión» se ve cómo va. El botón sigue ahí para repetirlo.
 - Las centralitas propietarias de Honda (ABS, airbags, carrocería, híbrido) **no están verificadas**: la app las
   muestra como «sin datos» / «no verificado» en lugar de darlas por sanas.
 - No hay tabla de descripciones de códigos DTC escrita de memoria: se muestra el código decodificado

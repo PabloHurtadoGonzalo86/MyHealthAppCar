@@ -49,6 +49,7 @@ internal fun AppCore.adapterSelected(address: String): AppCore = if (address == 
         snapshot = ObdSnapshot(),
         scanEntries = null,
         scanProgress = 0,
+        autoScan = null,
         lastScanAtMillis = null,
         lastReadAtMillis = null,
         lastContactMillis = null,
@@ -59,6 +60,20 @@ internal fun AppCore.adapterSelected(address: String): AppCore = if (address == 
         scanHint = null,
         rereadNotice = null,
     )
+}
+
+/** Como va el auto-escaneo del viaje. Si ha acabado se ve como cualquier otro, salvo que haya uno a mano en marcha. */
+internal fun AppCore.autoScanned(status: AutoScanStatus): AppCore = if (status is AutoScanStatus.Done && !scanning) {
+    copy(
+        autoScan = status,
+        scanEntries = status.entries,
+        scanProgress = FULL_PROGRESS,
+        lastScanAtMillis = status.atMillis,
+        scanError = null,
+        scanHint = null,
+    )
+} else {
+    copy(autoScan = status)
 }
 
 /** La sesion ha terminado por un fallo y el adaptador ya esta liberado. [live] es el estado en vivo ya vaciado. */
