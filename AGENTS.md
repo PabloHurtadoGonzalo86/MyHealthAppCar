@@ -44,7 +44,7 @@ compileSdk 37.2 (AGP lo descarga si hay licencias aceptadas).
 - **Cero warnings**: Kotlin con `allWarningsAsErrors`, lint con `warningsAsErrors`. No se silencia con `@Suppress`
   salvo causa justificada en comentario.
 - **Solo lectura**: toda petición al coche pasa por `ReadOnlyGuard` (solo `01 xx`, `09 xx`, `03`, `07`, `0A`,
-  `19 02 FF`, `3E 00` y los 24 `22 xx xx` de `HondaReads`, de OBDb y sin verificar en este coche: se guardan en
+  `19 02 FF`, `19 02 0D`, `3E 00` y los 24 `22 xx xx` de `HondaReads`, de OBDb y sin verificar en este coche: se guardan en
   bruto, se estrenan con el coche parado y los de frenos nunca se piden en marcha). El auto-escaneo automático
   del viaje solo empieza cada paso (8 direcciones o los códigos de una centralita) justo después de leer 0 km/h. No añadir servicios de escritura/borrado.
 - **Nada inventado**: ni descripciones de códigos DTC de memoria (solo decodificación estructural), ni PIDs de

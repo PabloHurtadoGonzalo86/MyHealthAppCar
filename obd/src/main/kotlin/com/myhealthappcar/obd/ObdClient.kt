@@ -492,10 +492,20 @@ public class ObdClient(private val transport: ObdTransport) {
         }
     }
 
+    /**
+     * Asks for every DTC. If that list arrives cut short (an ELM327 clone lost the middle of a 227-byte one), asks once more
+     * for the DTCs with a fault only: that list is short, and it is the one that tells whether something is wrong.
+     */
     private suspend fun readUdsDtcsSelected(ecu: EcuAddress): UdsDtcResult {
+        var query = UdsDefinitions.REQUEST_DTC_BY_STATUS_MASK_FF
         var resends = 0
         while (true) {
-            val reply = request(UdsDefinitions.REQUEST_DTC_BY_STATUS_MASK_FF, UDS_TIMEOUT_MS)
+            val reply = request(query, UDS_TIMEOUT_MS)
+            if (reply.incompleteMessages > 0 && query == UdsDefinitions.REQUEST_DTC_BY_STATUS_MASK_FF) {
+                query = UdsDefinitions.REQUEST_DTC_WITH_FAULT_STATUS
+                delay(CUT_LIST_DELAY_MS)
+                continue
+            }
             reply.failIfUnusable("UDS 0x19")
             val mine = reply.messages.filter { it.canId == null || it.canId == ecu.responseId }
             val sid = UdsDefinitions.SID_READ_DTC_INFORMATION
@@ -681,5 +691,8 @@ public class ObdClient(private val transport: ObdTransport) {
         private const val MAX_CONSECUTIVE_PROBE_TIMEOUTS = 3
         private const val MAX_PENDING_RESENDS = 2
         private const val PENDING_RESEND_DELAY_MS = 250L
+
+        /** Time for the ECU to finish sending the list that was cut short; its frames would mix with the next answer. */
+        private const val CUT_LIST_DELAY_MS = 1_000L
     }
 }

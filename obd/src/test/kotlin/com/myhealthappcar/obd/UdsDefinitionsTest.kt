@@ -54,6 +54,7 @@ class UdsDefinitionsTest {
     @Test
     fun theTwoUdsRequestsAreExactlyWhatTheSourcesShow() {
         assertEquals(listOf(0x19, 0x02, 0xFF), UdsDefinitions.REQUEST_DTC_BY_STATUS_MASK_FF)
+        assertEquals(listOf(0x19, 0x02, 0x0D), UdsDefinitions.REQUEST_DTC_WITH_FAULT_STATUS)
         assertEquals(listOf(0x3E, 0x00), UdsDefinitions.REQUEST_TESTER_PRESENT)
         assertEquals(0x59, UdsDefinitions.SID_READ_DTC_INFORMATION + UdsDefinitions.POSITIVE_OFFSET)
         assertEquals(0x7E, UdsDefinitions.SID_TESTER_PRESENT + UdsDefinitions.POSITIVE_OFFSET)
@@ -68,6 +69,7 @@ class UdsDefinitionsTest {
             listOf(0x09, 0x02), listOf(0x09, 0x00),
             listOf(0x03), listOf(0x07), listOf(0x0A),
             listOf(0x19, 0x02, 0xFF),
+            listOf(0x19, 0x02, 0x0D),
             listOf(0x3E, 0x00),
             listOf(0x22, 0x70, 0x29),
         )

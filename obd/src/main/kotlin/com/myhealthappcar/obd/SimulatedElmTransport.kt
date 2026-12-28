@@ -267,7 +267,8 @@ public class SimulatedElmTransport(
             0x0A -> if (ecu.answersObd) dtcList(ecu, 0x4A, faults, PERMANENT_FAULTS) else emptyList()
             0x09 -> if (request.size == 2) mode09(ecu, request[1]) else emptyList()
             0x3E -> if (!isFunctional && request == listOf(0x3E, 0x00)) listOf(listOf(0x7E, 0x00)) else emptyList()
-            0x19 -> if (!isFunctional && request == UdsDefinitions.REQUEST_DTC_BY_STATUS_MASK_FF) udsDtcInformation(ecu, faults) else emptyList()
+            // Every simulated DTC has a fault status, so both read requests get the same list.
+            0x19 -> if (!isFunctional && ReadOnlyGuard.isAllowed(request)) udsDtcInformation(ecu, faults) else emptyList()
             else -> emptyList()
         }
     }

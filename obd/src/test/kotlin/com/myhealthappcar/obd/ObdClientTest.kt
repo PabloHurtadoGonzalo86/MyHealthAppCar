@@ -526,6 +526,27 @@ class ObdClientTest {
         assertEquals(3, forever.sentSince().count { it == "1902FF" })
     }
 
+    /** Seen on a real 29-bit car with an ELM327 clone: `7F 19 78` and then a 227-byte list that stops half way. */
+    @Test
+    fun aUdsListCutShortIsAskedAgainOnlyForTheDtcsWithAFault() = runTest {
+        val long = listOf(0x59, 0x02, 0xFF) + List(56) { listOf(0x40, it, 0x00, 0x50) }.flatten()
+        val cut = elmText(frame("7E8", 0x7F, 0x19, 0x78), *isoTpLines("7E8", long).take(14).toTypedArray())
+        val none = rig("1902FF" replies cut, "19020D" replies elmText(frame("7E8", 0x59, 0x02, 0xFF)))
+        assertEquals(UdsDtcResult.Ok(emptyList(), 0xFF), none.client.readUdsDtcs(ecu1))
+        assertEquals(listOf("ATSH7E0", "ATCRA7E8", "1902FF", "19020D", "ATSH7DF", "ATCRA"), none.sentSince())
+
+        val pending = elmText(frame("7E8", 0x7F, 0x19, 0x78))
+        val fault = elmText(frame("7E8", 0x59, 0x02, 0xFF, 0x40, 0x31, 0x62, 0x08))
+        val one = rig("1902FF" replies cut, "19020D".repliesInOrder(pending, fault)).client.readUdsDtcs(ecu1)
+        assertEquals(listOf("C0031"), (one as UdsDtcResult.Ok).dtcs.map { it.code })
+
+        // If the short list does not arrive whole either, it stays unread: never "no faults".
+        val stillCut = elmText(*isoTpLines("7E8", long).take(2).toTypedArray())
+        val rig = rig("1902FF" replies cut, "19020D" replies stillCut)
+        expectThrows<ObdProtocolException> { rig.client.readUdsDtcs(ecu1) }
+        assertEquals(listOf("ATSH7DF", "ATCRA"), rig.sentSince().takeLast(2))
+    }
+
     @Test
     fun udsNoAnswerAndAnswersFromOtherEcus() = runTest {
         assertEquals(UdsDtcResult.NoResponse, rig("1902FF" replies "NO DATA\r\r").client.readUdsDtcs(ecu1))
