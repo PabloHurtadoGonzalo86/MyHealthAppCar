@@ -10,6 +10,9 @@ import com.myhealthappcar.obd.HondaReads
 /** Direcciones por paso: poco mas de un segundo con el adaptador real, y despues se vuelve a mirar la velocidad. */
 private const val BATCH_SIZE = 8
 
+/** Pasos entre dos lecturas en vivo completas; antes de cada uno se ha leido 0 km/h. */
+private const val STEPS_PER_TURN = 3
+
 /** Pasos fallidos seguidos con los que se deja: el adaptador no puede con el escaneo y el viaje importa mas. */
 private const val MAX_FAILED_STEPS = 3
 private const val ALL_DONE = 100
@@ -41,25 +44,32 @@ internal class AutoScan(candidates: List<Int> = CANDIDATES) {
     private val entries = ArrayList<EcuScanEntry>()
     private var failedSteps = 0
 
+    /** Si el coche seguia parado al acabar el ultimo paso. */
+    private var stillStopped = false
+
     var status: AutoScanStatus = AutoScanStatus.Pending(percent = 0, waiting = false)
         private set
 
     /**
      * [stopped] tiene que salir de una lectura de velocidad recien hecha: sin ella, el coche cuenta como en marcha. Devuelve
-     * si [status] sale de este paso; no si ya habia acabado o si uno hecho a mano ha terminado mientras tanto.
+     * si [status] sale de estos pasos; no si ya habia acabado o si uno hecho a mano ha terminado mientras tanto.
      */
     suspend fun advance(session: DiagnosticsSession, stopped: Boolean, now: () -> Long): Boolean {
         if (status !is AutoScanStatus.Pending) return false
-        if (stopped) step(session)
+        if (stopped) {
+            var steps = 0
+            do step(session) while (++steps < STEPS_PER_TURN && stillStopped && hasWork())
+        }
         if (status !is AutoScanStatus.Pending) return false
         status = when {
             failedSteps >= MAX_FAILED_STEPS -> AutoScanStatus.Failed
-            pending.isEmpty() && unread.isEmpty() ->
-                AutoScanStatus.Done(entries.sortedBy { it.info.address.requestId }, now())
+            !hasWork() -> AutoScanStatus.Done(entries.sortedBy { it.info.address.requestId }, now())
             else -> AutoScanStatus.Pending(percent(), waiting = !stopped)
         }
         return true
     }
+
+    private fun hasWork(): Boolean = status is AutoScanStatus.Pending && (pending.isNotEmpty() || unread.isNotEmpty())
 
     /** El usuario ha hecho el suyo a mano en este viaje: no hace falta otro. */
     fun replaceWith(manual: List<EcuScanEntry>, atMillis: Long) {
@@ -68,6 +78,7 @@ internal class AutoScan(candidates: List<Int> = CANDIDATES) {
 
     /** Los codigos de una centralita ya encontrada o, si no queda ninguna, el siguiente lote de direcciones. */
     private suspend fun step(session: DiagnosticsSession) {
+        stillStopped = false
         val found = unread.firstOrNull()
         val valid = if (found != null) readCodes(session, found) else probe(session)
         failedSteps = if (valid) 0 else failedSteps + 1
@@ -75,7 +86,7 @@ internal class AutoScan(candidates: List<Int> = CANDIDATES) {
 
     private suspend fun readCodes(session: DiagnosticsSession, ecu: EcuInfo): Boolean {
         val entry = session.readEcuCodes(ecu)
-        if (!session.carAnswers()) return false
+        if (!carAnswers(session)) return false
         entries += entry
         unread.removeFirst()
         return true
@@ -84,14 +95,18 @@ internal class AutoScan(candidates: List<Int> = CANDIDATES) {
     private suspend fun probe(session: DiagnosticsSession): Boolean {
         val batch = pending.take(BATCH_SIZE)
         val answered = session.probeEcus(batch)
-        if (answered == null || !session.carAnswers()) return false
+        if (answered == null || !carAnswers(session)) return false
         repeat(batch.size) { pending.removeFirst() }
         unread += answered
         return true
     }
 
     /** Al quitar el contacto callan todas: sin esto, las de ese paso constarian como que no existen o no dan codigos. */
-    private suspend fun DiagnosticsSession.carAnswers(): Boolean = readPids(listOf(LiveSpecs.PID_SPEED)).isNotEmpty()
+    private suspend fun carAnswers(session: DiagnosticsSession): Boolean {
+        val speed = session.readPids(listOf(LiveSpecs.PID_SPEED))[LiveSpecs.PID_SPEED] ?: return false
+        stillStopped = speed.value == 0.0
+        return true
+    }
 
     private fun percent(): Int = ((total - pending.size) * ALL_DONE / total).coerceAtMost(ALL_DONE - 1)
 }

@@ -29,6 +29,9 @@ class AutoScanTest {
         /** Contacto quitado: el adaptador sigue ahi y el coche no contesta a nada. */
         var ignitionOff = false
 
+        /** El simulador nunca esta parado: con esto, contesta 0 km/h. */
+        var still = false
+
         override suspend fun open() = car.open()
 
         override suspend fun send(command: String) {
@@ -39,6 +42,7 @@ class AutoScanTest {
         override suspend fun readResponse(timeoutMs: Long): String {
             val answer = car.readResponse(timeoutMs)
             broken(sent.last())?.let { throw it }
+            if (still && sent.last().startsWith("010D")) return "18 DA F1 10 03 41 0D 00\r\r"
             return if (ignitionOff && !sent.last().startsWith("AT")) "NO DATA\r\r" else answer
         }
 
@@ -107,6 +111,21 @@ class AutoScanTest {
         // Todas menos F1, que es el propio equipo de diagnostico.
         assertEquals(255, car.probed().size)
         assertEquals(255, car.probed().toSet().size)
+    }
+
+    @Test
+    fun `parado da varios pasos seguidos y en cuanto arranca deja de darlos`() = runTest {
+        val session = connected()
+        val scan = AutoScan()
+        scan.go(session) // al acabar el primer paso ya va en marcha
+        assertEquals(8, car.probed().size)
+        assertEquals(0, car.sent.count { it == "1902FF" })
+        car.still = true
+        val manual = session.scanEcus {}
+        car.sent.clear()
+        scan.go(session)
+        assertEquals(3, car.sent.count { it.startsWith("010D") })
+        assertEquals(AutoScanStatus.Done(manual, 7L), scan.finish(session))
     }
 
     @Test
