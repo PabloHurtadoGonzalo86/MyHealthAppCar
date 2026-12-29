@@ -38,7 +38,9 @@ class UiMapperEscaneoTest {
             0x60 to "Posible: cuadro",
             0x61 to "Posible: head-up display",
             0xB0 to "Posible: radar delantero",
+            0xB3 to "Posible: cámara delantera (B3)",
             0xB5 to "Posible: cámara delantera",
+            0xE5 to "Posible: convertidor de 12 V",
             0xEF to "Posible: pasarela (gateway)",
         )
         val names = (0..0xFF).mapNotNull { address ->
@@ -74,15 +76,25 @@ class UiMapperEscaneoTest {
         assertEquals(unverified - "Asistencia a la conducción", unverifiedAfter(0xB0))
         assertEquals(unverified - "Asistencia a la conducción", unverifiedAfter(0xB5))
         assertEquals(unverified, unverifiedAfter(0x2B))
+        // La B3 no da sus codigos: que aparezca no verifica la asistencia.
+        assertEquals(unverified, unverifiedAfter(0xB3))
     }
 
     @Test
     fun theFootnoteAppearsOnlyWithPossibleNames() {
         assertEquals(
-            "Los nombres «Posible…» vienen de otros modelos Honda (proyecto opendbc); no están confirmados para este coche.",
+            "Los nombres «Posible…» vienen de otros modelos Honda (proyecto opendbc y catálogos de recambios); " +
+                "no están confirmados para este coche.",
             scan(honda(0x28)).footnote,
         )
         assertNull(scan(entry(0x7E0), honda(0x99)).footnote)
+    }
+
+    @Test
+    fun aRowCarriesWhyItHasNoCodesOnlyWhenItHasNone() {
+        val noCodes = honda(0xE5).copy(udsFaultCount = null, codesGap = CodesGap.NO_LOS_DA)
+        val withoutUds = noCodes.copy(info = noCodes.info.copy(respondedToUds = false))
+        assertEquals(listOf(CodesGap.NO_LOS_DA, null, null), scan(noCodes, honda(0x28), withoutUds).rows.take(3).map { it.codesGap })
     }
 
     @Test

@@ -1,5 +1,6 @@
 package com.myhealthappcar.ui
 
+import com.myhealthappcar.diag.CodesGap
 import com.myhealthappcar.diag.EcuScanEntry
 import com.myhealthappcar.diag.ObdSnapshot
 import com.myhealthappcar.obd.Dtc
@@ -46,6 +47,15 @@ class ReportTextTest {
     }
 
     @Test
+    fun theReportSaysWhyAnEcuHasNoCodes() {
+        fun line(gap: CodesGap) =
+            report(AppCore(scanEntries = listOf(entry(0x18DAE5F1, null).copy(codesGap = gap)))).single { "0x18DAE5F1" in it }
+        assertTrue(line(CodesGap.SIN_LEER).endsWith(": respondió, códigos sin leer"))
+        assertTrue(line(CodesGap.NO_LOS_DA).endsWith(": respondió, pero no da sus códigos"))
+        assertTrue(line(CodesGap.SIN_CODIGOS_OBD).endsWith(": respondió, sin códigos OBD (su lista completa no la da)"))
+    }
+
+    @Test
     fun levelsAreWrittenInSpanish() {
         val text = report(AppCore(snapshot = snapshot)).joinToString("\n")
         assertTrue(text, "- Motor 1.5: 1 fallo [fallo]" in text)
@@ -57,7 +67,7 @@ class ReportTextTest {
 
     @Test
     fun thePossibleNamesCarryTheirFootnote() {
-        val footnote = "Los nombres «Posible…» vienen de otros modelos Honda (proyecto opendbc); " +
+        val footnote = "Los nombres «Posible…» vienen de otros modelos Honda (proyecto opendbc y catálogos de recambios); " +
             "no están confirmados para este coche."
         assertTrue(footnote in report(AppCore(scanEntries = listOf(entry(0x18DA28F1, 0)))))
         assertFalse(footnote in report(AppCore(scanEntries = listOf(entry(0x7E0, 0)))))

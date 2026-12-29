@@ -8,6 +8,8 @@
     </plurals>
     <string name="escaneo_ecu_responded_unknown_count">Respondió</string>
     <string name="escaneo_ecu_codes_unread">Códigos sin leer</string>
+    <string name="escaneo_ecu_codes_refused">No da códigos</string>
+    <string name="escaneo_ecu_codes_obd_only">Sin códigos OBD</string>
     <string name="escaneo_ecu_reference">Ref. %1$s</string>
     <string name="escaneo_ecu_no_response">Sin respuesta</string>
     <string name="escaneo_ecu_unverified">No verificado</string>

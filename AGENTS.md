@@ -49,7 +49,8 @@ compileSdk 37.2 (AGP lo descarga si hay licencias aceptadas).
   bruto, se estrenan con el coche parado y los de frenos nunca se piden en marcha; y `22 F1 81` y `22 F1 12` de
   `EcuIdentification`, la referencia de pieza, sin el VIN ni el número de serie). El auto-escaneo automático
   del viaje solo empieza cada paso (8 direcciones, los códigos de una centralita o su referencia) justo después de leer 0 km/h; el que se
-  pide a mano no mira la velocidad. No añadir servicios de escritura/borrado.
+  pide a mano no mira la velocidad. `03` y `07` se mandan también a una sola centralita cuando rechaza el `19` con
+  `serviceNotSupported`. No abrir otras sesiones (`10 xx`) ni añadir servicios de escritura/borrado.
 - **Nada inventado**: ni descripciones de códigos DTC de memoria (solo decodificación estructural), ni PIDs de
   Honda sin fuente. Lo que no se ha podido verificar se muestra como «—», «sin datos» o «no verificado».
   Los datos del modo demo se rotulan siempre como simulados.

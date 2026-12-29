@@ -11,7 +11,9 @@ resumen con puntuación, auto-escaneo de centralitas, datos en vivo y códigos d
   ELM327/STN por Bluetooth** conectado al puerto OBD. Ver [`docs/ADAPTADORES_OBD.md`](docs/ADAPTADORES_OBD.md).
 - Con OBD-II estándar se leen: PIDs soportados, datos en vivo, estado de monitores (readiness), códigos
   almacenados/pendientes/permanentes y VIN. Además se sondean los identificadores CAN (de 11 o de 29 bits, según el coche) para descubrir centralitas
-  y se lee su lista de códigos por UDS (0x19) solo donde contestan.
+  y se lee su lista de códigos por UDS (0x19) solo donde contestan. A la que dice que no tiene ese servicio se le piden,
+  solo a ella, los códigos almacenados y pendientes de OBD (03 y 07). Si tampoco los da, pone «No da códigos»; si contesta
+  que no hay ninguno, «Sin códigos OBD», que no es una lista completa. En ninguno de los dos casos se da por sana.
 - En cada viaje real por CAN de 29 bits ese auto-escaneo se hace **solo**, una vez y únicamente con el coche parado: si
   arrancas se queda en pausa y sigue en la siguiente parada. En «Conexión» se ve cómo va. El botón sigue ahí para repetirlo.
 - En CAN de 29 bits, el auto-escaneo pregunta también a cada centralita su **referencia de pieza** (`22 F1 81` y, si no la

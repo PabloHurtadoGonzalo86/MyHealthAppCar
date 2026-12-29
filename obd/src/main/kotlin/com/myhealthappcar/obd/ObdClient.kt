@@ -209,11 +209,8 @@ public class ObdClient(private val transport: ObdTransport) {
      * there are codes is unknown and an [ObdProtocolException] is thrown.
      */
     public suspend fun readDtcReport(kind: DtcKind): DtcReport? = lock.withLock {
-        val (mode, responseSid) = when (kind) {
-            DtcKind.STORED -> 0x03 to 0x43
-            DtcKind.PENDING -> 0x07 to 0x47
-            DtcKind.PERMANENT -> 0x0A to 0x4A
-        }
+        val mode = kind.service
+        val responseSid = mode + UdsDefinitions.POSITIVE_OFFSET
         ensureFunctionalDefaults()
         val reply = request(listOf(mode))
         reply.failIfUnusable("Lectura de DTC (servicio ${mode.toHex2()})")
@@ -231,6 +228,13 @@ public class ObdClient(private val transport: ObdTransport) {
         }
         DtcReport(merged.values.toList(), ecuIds)
     }
+
+    private val DtcKind.service: Int
+        get() = when (this) {
+            DtcKind.STORED -> 0x03
+            DtcKind.PENDING -> 0x07
+            DtcKind.PERMANENT -> 0x0A
+        }
 
     /** Whether the [answers] to a DTC request, none of which has a code, prove that there are none. */
     private fun ParsedReply.isConclusive(mode: Int, answers: List<CanMessage>): Boolean {
@@ -313,13 +317,34 @@ public class ObdClient(private val transport: ObdTransport) {
     public suspend fun readUdsDtcs(ecu: EcuAddress): UdsDtcResult = lock.withLock {
         val can = requireCanAddressing()
         can.requireValid(ecu)
-        try {
-            selectHeader(can.headerCommand(ecu.requestId))
-            selectFilter(can.receiveFilterCommand(ecu.responseId))
-            readUdsDtcsSelected(ecu)
-        } finally {
-            withContext(NonCancellable) { restoreFunctionalDefaults(can, restoreTimeout = false) }
-        }
+        askingOnly(can, ecu) { readUdsDtcsSelected(ecu) }
+    }
+
+    /**
+     * Service 03, 07 or 0A sent to the physical address [ecu] instead of to every OBD ECU, for one that refuses
+     * [readUdsDtcs] with serviceNotSupported. The answer is `<SID> <count> <DTC pairs...>`, as in [readDtcReport]; a list
+     * that is not exactly as long as it announces is an error, never "no codes". Refusals, silence, responsePending and the
+     * restored adapter are as in [readUdsDtcs].
+     *
+     * An empty list says less than an empty [readUdsDtcs]: these services only cover the codes OBD asks for.
+     *
+     * @throws ObdProtocolException when not connected to a CAN protocol, the adapter rejects the header or the filter, or
+     *   the reply is malformed.
+     * @throws IllegalArgumentException when [ecu] does not fit the protocol in use.
+     */
+    public suspend fun readObdDtcs(ecu: EcuAddress, kind: DtcKind): UdsDtcResult = lock.withLock {
+        val can = requireCanAddressing()
+        can.requireValid(ecu)
+        askingOnly(can, ecu) { readObdDtcsSelected(ecu, kind.service) }
+    }
+
+    /** Runs [block] with the adapter talking only to [ecu], and goes back to asking every ECU whatever happens. */
+    private suspend fun <T> askingOnly(can: CanAddressing, ecu: EcuAddress, block: suspend () -> T): T = try {
+        selectHeader(can.headerCommand(ecu.requestId))
+        selectFilter(can.receiveFilterCommand(ecu.responseId))
+        block()
+    } finally {
+        withContext(NonCancellable) { restoreFunctionalDefaults(can, restoreTimeout = false) }
     }
 
     /**
@@ -355,20 +380,17 @@ public class ObdClient(private val transport: ObdTransport) {
         readIdentifier(can, ecu, did, MAX_PENDING_RESENDS)
     }
 
-    private suspend fun readIdentifier(can: CanAddressing, ecu: EcuAddress, did: Int, maxResends: Int): HondaReadResult = try {
-        selectHeader(can.headerCommand(ecu.requestId))
-        selectFilter(can.receiveFilterCommand(ecu.responseId))
-        var result = requestIdentifier(ecu, did)
-        var resends = 0
-        while (result == HondaReadResult.Negative(UdsDefinitions.NRC_RESPONSE_PENDING) && resends < maxResends) {
-            resends++
-            delay(PENDING_RESEND_DELAY_MS)
-            result = requestIdentifier(ecu, did)
+    private suspend fun readIdentifier(can: CanAddressing, ecu: EcuAddress, did: Int, maxResends: Int): HondaReadResult =
+        askingOnly(can, ecu) {
+            var result = requestIdentifier(ecu, did)
+            var resends = 0
+            while (result == HondaReadResult.Negative(UdsDefinitions.NRC_RESPONSE_PENDING) && resends < maxResends) {
+                resends++
+                delay(PENDING_RESEND_DELAY_MS)
+                result = requestIdentifier(ecu, did)
+            }
+            result
         }
-        result
-    } finally {
-        withContext(NonCancellable) { restoreFunctionalDefaults(can, restoreTimeout = false) }
-    }
 
     private suspend fun requestIdentifier(ecu: EcuAddress, did: Int): HondaReadResult {
         val sid = UdsDefinitions.SID_READ_DATA_BY_IDENTIFIER
@@ -542,17 +564,45 @@ public class ObdClient(private val transport: ObdTransport) {
                     it.data[1] == UdsDefinitions.SUB_REPORT_DTC_BY_STATUS_MASK
             }
             if (positive != null) return parseUdsPositive(positive.data)
-            val negatives = mine.filter { it.data.size >= 3 && it.data[0] == UdsDefinitions.NEGATIVE_RESPONSE && it.data[1] == sid }
-            val conclusive = negatives.firstOrNull { it.data[2] != UdsDefinitions.NRC_RESPONSE_PENDING }
-            if (conclusive != null) return UdsDtcResult.Negative(sid, conclusive.data[2], UdsDefinitions.nrcName(conclusive.data[2]))
-            if (negatives.isEmpty()) return UdsDtcResult.NoResponse
-            if (resends >= MAX_PENDING_RESENDS) {
-                val pending = UdsDefinitions.NRC_RESPONSE_PENDING
-                return UdsDtcResult.Negative(sid, pending, UdsDefinitions.nrcName(pending))
-            }
+            withoutAnswer(sid, mine, mayWait = resends < MAX_PENDING_RESENDS)?.let { return it }
             resends++
             delay(PENDING_RESEND_DELAY_MS)
         }
+    }
+
+    private suspend fun readObdDtcsSelected(ecu: EcuAddress, mode: Int): UdsDtcResult {
+        var resends = 0
+        while (true) {
+            val reply = request(listOf(mode), UDS_TIMEOUT_MS)
+            reply.failIfUnusable("Servicio ${mode.toHex2()} a una centralita")
+            val mine = reply.messages.filter { it.canId == null || it.canId == ecu.responseId }
+            val positive = mine.firstOrNull { it.data.size >= 2 && it.data[0] == mode + UdsDefinitions.POSITIVE_OFFSET }?.data
+            if (positive != null) {
+                val dtcs = DtcDecoder.decodeObdPayload(positive)
+                if (dtcs.size != positive[1]) {
+                    throw ObdProtocolException("Servicio ${mode.toHex2()}: anuncia ${positive[1]} códigos y llegan ${dtcs.size}")
+                }
+                return UdsDtcResult.Ok(dtcs, availabilityMask = null)
+            }
+            withoutAnswer(mode, mine, mayWait = resends < MAX_PENDING_RESENDS)?.let { return it }
+            resends++
+            delay(PENDING_RESEND_DELAY_MS)
+        }
+    }
+
+    /**
+     * What the ECU says in [mine] when it has not answered [sid]: its refusal, or silence. Null when it only asks for more
+     * time (`7F <sid> 78`, responsePending) and the request can be sent again ([mayWait]).
+     */
+    private fun withoutAnswer(sid: Int, mine: List<CanMessage>, mayWait: Boolean): UdsDtcResult? {
+        val refusals = mine.map { it.data }
+            .filter { it.size >= 3 && it[0] == UdsDefinitions.NEGATIVE_RESPONSE && it[1] == sid }
+            .map { it[2] }
+        if (refusals.isEmpty()) return UdsDtcResult.NoResponse
+        val nrc = refusals.firstOrNull { it != UdsDefinitions.NRC_RESPONSE_PENDING }
+        if (nrc == null && mayWait) return null
+        val given = nrc ?: UdsDefinitions.NRC_RESPONSE_PENDING
+        return UdsDtcResult.Negative(sid, given, UdsDefinitions.nrcName(given))
     }
 
     private fun parseUdsPositive(data: List<Int>): UdsDtcResult.Ok {

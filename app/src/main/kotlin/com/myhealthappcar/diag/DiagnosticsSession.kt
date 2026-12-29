@@ -14,6 +14,18 @@ import com.myhealthappcar.obd.PidReading
 import com.myhealthappcar.obd.UdsDtcResult
 import com.myhealthappcar.obd.UdsDtcStatusBit
 
+/** Por que no se sabe si una centralita tiene fallos. Ninguno de los tres casos cuenta como sana. */
+enum class CodesGap {
+    /** La lectura fallo, o la centralita no contesta a UDS: otra vez puede salir. */
+    SIN_LEER,
+
+    /** Contesta que no tiene el servicio de codigos de UDS, y tampoco los da por los de OBD. */
+    NO_LOS_DA,
+
+    /** No tiene el servicio de UDS; por los de OBD dice que no hay ninguno, y esos solo cubren una parte. */
+    SIN_CODIGOS_OBD,
+}
+
 /** Una centralita encontrada por el auto-escaneo y, si contesto a UDS, cuantos codigos almacena. */
 data class EcuScanEntry(
     val info: EcuInfo,
@@ -22,6 +34,8 @@ data class EcuScanEntry(
     val udsFaultCodes: Set<String> = emptySet(),
     /** Que contesto a cada identificador de [EcuIdentification.DIDS] que se le pidio; null si la lectura fallo. */
     val identification: Map<Int, HondaReadResult?> = emptyMap(),
+    /** Por que falta [udsFaultCount]; sin sentido si no falta. */
+    val codesGap: CodesGap = CodesGap.SIN_LEER,
 ) {
     /** La referencia de pieza que da la propia centralita; null si no la da o no es texto. */
     val reference: String?
@@ -147,18 +161,36 @@ class DiagnosticsSession(private val client: ObdClient) {
      */
     suspend fun probeEcus(requestIds: List<Int>): List<EcuInfo>? = attempt { client.scanEcus(requestIds) }
 
-    /** La lista de codigos de una centralita ya encontrada; sin contar si no contesta a UDS o no se pudo leer. */
+    /**
+     * La lista de codigos de una centralita ya encontrada; sin contar si no contesta a UDS o no se pudo leer. A la que dice
+     * que no tiene ese servicio se le piden sus codigos por los de OBD ([readCodesByObd]).
+     */
     suspend fun readEcuCodes(info: EcuInfo): EcuScanEntry {
-        val faults = if (info.respondedToUds) {
-            when (val result = attempt { client.readUdsDtcs(info.address) }) {
-                is UdsDtcResult.Ok -> udsFaults(result)
-                else -> null
-            }
-        } else {
-            null
-        }
+        if (!info.respondedToUds) return EcuScanEntry(info, udsFaultCount = null)
+        val result = attempt { client.readUdsDtcs(info.address) }
+        if (result.isServiceNotSupported()) return readCodesByObd(info)
+        val faults = (result as? UdsDtcResult.Ok)?.let(::udsFaults)
         return EcuScanEntry(info, faults?.size, faults.orEmpty().mapTo(LinkedHashSet()) { it.code })
     }
+
+    /**
+     * Los codigos almacenados y pendientes (03 y 07) pedidos solo a esa centralita. Los permanentes (0A) no: el coche real no
+     * los da ni cuando se preguntan a todas. Un codigo es un fallo, pero que no haya ninguno no la da por sana: ver
+     * [CodesGap.SIN_CODIGOS_OBD].
+     */
+    private suspend fun readCodesByObd(info: EcuInfo): EcuScanEntry {
+        val answers = listOf(DtcKind.STORED, DtcKind.PENDING).map { kind -> attempt { client.readObdDtcs(info.address, kind) } }
+        val codes = answers.filterIsInstance<UdsDtcResult.Ok>().flatMap { it.dtcs }.mapTo(LinkedHashSet()) { it.code }
+        val gap = when {
+            answers.all { it is UdsDtcResult.Ok } -> CodesGap.SIN_CODIGOS_OBD
+            answers.all { it == UdsDtcResult.NoResponse || it.isServiceNotSupported() } -> CodesGap.NO_LOS_DA
+            else -> CodesGap.SIN_LEER
+        }
+        return EcuScanEntry(info, codes.size.takeIf { it > 0 }, codes, codesGap = gap)
+    }
+
+    private fun UdsDtcResult?.isServiceNotSupported(): Boolean =
+        this is UdsDtcResult.Negative && nrc == NRC_SERVICE_NOT_SUPPORTED
 
     /**
      * Completa [entry] con lo que la centralita dice que es; solo lectura y solo en CAN de 29 bits (el protocolo de los Honda
@@ -189,5 +221,8 @@ class DiagnosticsSession(private val client: ObdClient) {
         const val PROBE_SHARE = 90
         const val VIN_INFO_TYPE = 0x02
         const val MAX_ELEVEN_BIT_ID = 0x7FF
+
+        /** serviceNotSupported: distinto de 7F, que seria «no en esta sesion». */
+        const val NRC_SERVICE_NOT_SUPPORTED = 0x11
     }
 }

@@ -2,6 +2,7 @@ package com.myhealthappcar.ui
 
 import com.myhealthappcar.data.bluetooth.AdapterCandidate
 import com.myhealthappcar.data.bluetooth.AdapterKind
+import com.myhealthappcar.diag.CodesGap
 import com.myhealthappcar.diag.EcuScanEntry
 import com.myhealthappcar.diag.UiMapper
 import com.myhealthappcar.telemetry.LocationAccess
@@ -102,19 +103,21 @@ private fun autoScanText(status: AutoScanStatus, connection: ConnectionStatus): 
     is AutoScanStatus.Done -> scanSummary(status.entries)
 }
 
-/** «12 centralitas · sin fallos · 3 sin leer»: una sin codigos leidos, por lo que sea, no cuenta como sana. */
+/** «12 centralitas · sin fallos · 3 no dan códigos»: una sin codigos leidos, por lo que sea, no cuenta como sana. */
 private fun scanSummary(entries: List<EcuScanEntry>): String {
     if (entries.isEmpty()) return "Ninguna centralita ha respondido"
     val faults = entries.sumOf { it.udsFaultCount ?: 0 }
-    val unread = entries.count { it.udsFaultCount == null }
+    val gaps = entries.filter { it.udsFaultCount == null }.groupingBy { it.codesGap }.eachCount()
     return listOfNotNull(
         if (entries.size == 1) "1 centralita" else "${entries.size} centralitas",
         when (faults) {
-            0 -> "sin fallos".takeIf { unread < entries.size }
+            0 -> "sin fallos".takeIf { gaps.values.sum() < entries.size }
             1 -> "1 fallo"
             else -> "$faults fallos"
         },
-        "$unread sin leer".takeIf { unread > 0 },
+        gaps[CodesGap.SIN_LEER]?.let { "$it sin leer" },
+        gaps[CodesGap.NO_LOS_DA]?.let { if (it == 1) "1 no da códigos" else "$it no dan códigos" },
+        gaps[CodesGap.SIN_CODIGOS_OBD]?.let { "$it sin códigos OBD" },
     ).joinToString(" · ")
 }
 

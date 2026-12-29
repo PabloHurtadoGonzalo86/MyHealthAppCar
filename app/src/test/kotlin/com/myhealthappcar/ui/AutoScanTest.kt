@@ -1,5 +1,6 @@
 package com.myhealthappcar.ui
 
+import com.myhealthappcar.diag.CodesGap
 import com.myhealthappcar.diag.DiagnosticsSession
 import com.myhealthappcar.diag.EcuScanEntry
 import com.myhealthappcar.obd.EcuAddress
@@ -216,6 +217,39 @@ class AutoScanTest {
     }
 
     @Test
+    fun `a la que rechaza el servicio de codigos se los pide una vez por OBD, solo a ella y parado`() = runTest {
+        val session = connected()
+        car.reply = { command ->
+            when {
+                command == "1902FF" && target() == "28" -> "18 DA F1 28 03 7F 19 11 00 00 00 00\r\r"
+                command == "03" || command == "07" -> "18 DA F1 28 03 7F $command 11 00 00 00 00\r\r"
+                else -> null
+            }
+        }
+        val scan = AutoScan()
+        repeat(3) { scan.go(session) }
+        val parked = car.sent.size
+        repeat(5) { scan.go(session, stopped = false) }
+        assertEquals(parked, car.sent.size)
+        val done = scan.finish(session) as AutoScanStatus.Done
+        for (service in listOf("1902FF", "03", "07")) {
+            assertEquals(1, car.sent.indices.count { car.sent[it] == service && target(it) == "28" })
+        }
+        assertEquals(2, car.sent.count { it == "03" || it == "07" })
+        val refused = done.entries.single { it.info.address.requestId == 0x18DA28F1 }
+        assertEquals(CodesGap.NO_LOS_DA, refused.codesGap)
+        assertEquals(SimulatedElmTransport.SIMULATED_PART_NUMBER, refused.reference)
+        // En el registro del viaje solo lleva motivo la que no tiene cuenta de fallos.
+        val recorded = (scanData(done.entries)["ecus"] as List<*>).map { it as Map<*, *> }
+        assertEquals("no_los_da", recorded.single { it["request_id"] == "18DA28F1" }["codes_gap"])
+        assertTrue(recorded.all { (it["fault_count"] == null) == (it["codes_gap"] != null) })
+    }
+
+    /** A que centralita va la peticion [index] (la ultima si no se dice): la ultima cabecera puesta antes de ella. */
+    private fun target(index: Int = car.sent.lastIndex): String =
+        car.sent.take(index).last { it.startsWith("ATSH") }.removePrefix("ATSHDA").take(2)
+
+    @Test
     fun `que falle la pregunta de la pieza no estropea el escaneo`() = runTest {
         val session = connected()
         val codes = session.scanEcus {}.map { it.info to it.udsFaultCount }
@@ -313,5 +347,11 @@ class AutoScanTest {
         // Sin leer ninguna no se sabe si tienen fallos: no se dice que no.
         assertEquals("1 centralita · 1 sin leer", row(AutoScanStatus.Done(listOf(ecu(null, uds = false)), 0)))
         assertEquals("2 centralitas · 2 sin leer", row(AutoScanStatus.Done(listOf(ecu(null), ecu(null)), 0)))
+        val refused = ecu(null).copy(codesGap = CodesGap.NO_LOS_DA)
+        val obdOnly = ecu(null).copy(codesGap = CodesGap.SIN_CODIGOS_OBD)
+        assertEquals("2 centralitas · sin fallos · 1 no da códigos", row(AutoScanStatus.Done(listOf(ecu(0), refused), 0)))
+        assertEquals("2 centralitas · 2 no dan códigos", row(AutoScanStatus.Done(listOf(refused, refused), 0)))
+        val mixed = AutoScanStatus.Done(listOf(ecu(0), ecu(null), refused, refused, obdOnly), 0)
+        assertEquals("5 centralitas · sin fallos · 1 sin leer · 2 no dan códigos · 1 sin códigos OBD", row(mixed))
     }
 }

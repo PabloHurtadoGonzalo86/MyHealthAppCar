@@ -657,6 +657,80 @@ class ObdClientTest {
         assertTrue(0x7E0 in ObdClient.WIDE_SCAN_RANGE && 0x7E7 in ObdClient.WIDE_SCAN_RANGE)
     }
 
+    // ------------------------------------------------------------------ services 03/07/0A to a single ECU
+
+    @Test
+    fun anObdListIsAskedOnlyToThatEcuAndTheAdapterIsRestored() = runTest {
+        val rig = rig("03" replies elmText(frame("7E8", 0x43, 0x02, 0x03, 0x00, 0xC1, 0x00)))
+        val result = rig.client.readObdDtcs(ecu1, DtcKind.STORED)
+        val dtcs = listOf(Dtc("P0300", DtcCategory.POWERTRAIN, true), Dtc("U0100", DtcCategory.NETWORK, true))
+        assertEquals(UdsDtcResult.Ok(dtcs, availabilityMask = null), result)
+        assertEquals(listOf("ATSH7E0", "ATCRA7E8", "03", "ATSH7DF", "ATCRA"), rig.sentSince())
+        for ((kind, sent) in listOf(DtcKind.PENDING to "07", DtcKind.PERMANENT to "0A")) {
+            val other = rig(sent replies elmText(frame("7E8", sent.toInt(16) + 0x40, 0x00)))
+            assertEquals(UdsDtcResult.Ok(emptyList(), null), other.client.readObdDtcs(ecu1, kind))
+        }
+    }
+
+    @Test
+    fun aLongObdListOfOneEcuIsReassembled() = runTest {
+        val payload = listOf(0x43, 0x04, 0x03, 0x00, 0x03, 0x01, 0x03, 0x02, 0x03, 0x03)
+        val whole = isoTpLines("7E8", payload)
+        val ok = rig("03" replies elmText(*whole.toTypedArray())).client.readObdDtcs(ecu1, DtcKind.STORED) as UdsDtcResult.Ok
+        assertEquals(listOf("P0300", "P0301", "P0302", "P0303"), ok.dtcs.map { it.code })
+        val cut = rig("03" replies elmText(whole.first()))
+        expectThrows<ObdProtocolException> { cut.client.readObdDtcs(ecu1, DtcKind.STORED) }
+    }
+
+    @Test
+    fun anObdListThatDoesNotMatchItsCountIsNeverNoCodes() = runTest {
+        val answers = listOf(
+            frame("7E8", 0x43, 0x01), // announces one and brings none
+            frame("7E8", 0x43, 0x01, 0x00, 0x00), // announces one and it is padding
+            frame("7E8", 0x43, 0x02, 0x03, 0x00), // announces two and brings one
+        )
+        for (answer in answers) {
+            val rig = rig("03" replies elmText(answer))
+            expectThrows<ObdProtocolException> { rig.client.readObdDtcs(ecu1, DtcKind.STORED) }
+            assertEquals(listOf("ATSH7DF", "ATCRA"), rig.sentSince().takeLast(2))
+        }
+    }
+
+    @Test
+    fun anEcuWithoutObdListsRefusesOrKeepsSilent() = runTest {
+        val refused = rig("03" replies elmText(frame("7E8", 0x7F, 0x03, 0x11)))
+        assertEquals(UdsDtcResult.Negative(0x03, 0x11, "serviceNotSupported"), refused.client.readObdDtcs(ecu1, DtcKind.STORED))
+        assertEquals(UdsDtcResult.NoResponse, rig("03" replies "NO DATA\r\r").client.readObdDtcs(ecu1, DtcKind.STORED))
+        // Neither another ECU's list nor the refusal of another service is an answer to this.
+        for (other in listOf(frame("7E9", 0x43, 0x00), frame("7E8", 0x7F, 0x19, 0x11), frame("7E8", 0x47, 0x00))) {
+            assertEquals(UdsDtcResult.NoResponse, rig("03" replies elmText(other)).client.readObdDtcs(ecu1, DtcKind.STORED))
+        }
+    }
+
+    @Test
+    fun anObdListThatIsPendingIsAskedAgainAndThenGivenUp() = runTest {
+        val pending = elmText(frame("7E8", 0x7F, 0x07, 0x78))
+        val retried = rig("07".repliesInOrder(pending, elmText(frame("7E8", 0x47, 0x00))))
+        assertEquals(UdsDtcResult.Ok(emptyList(), null), retried.client.readObdDtcs(ecu1, DtcKind.PENDING))
+        assertEquals(2, retried.sentSince().count { it == "07" })
+
+        val forever = rig("07" replies pending)
+        val given = UdsDtcResult.Negative(0x07, 0x78, "requestCorrectlyReceived-ResponsePending")
+        assertEquals(given, forever.client.readObdDtcs(ecu1, DtcKind.PENDING))
+        assertEquals(3, forever.sentSince().count { it == "07" })
+    }
+
+    @Test
+    fun aFailedObdListOfOneEcuStillRestoresTheAdapter() = runTest {
+        val silent = rig("03" replies null)
+        expectThrows<ObdTimeoutException> { silent.client.readObdDtcs(ecu1, DtcKind.STORED) }
+        assertEquals(listOf("ATSH7DF", "ATCRA"), silent.sentSince().takeLast(2))
+        val rejected = rig("ATCRA7E8" replies "?\r\r")
+        expectThrows<ObdProtocolException> { rejected.client.readObdDtcs(ecu1, DtcKind.STORED) }
+        assertFalse(rejected.sentSince().contains("03"))
+        assertEquals(listOf("ATSH7DF", "ATCRA"), rejected.sentSince().takeLast(2))
+    }
+
     @Test
     fun aRejectedHeaderOrFilterAbortsTheElevenBitScanInsteadOfReportingNoEcu() = runTest {
         for (command in listOf("ATSH7E1", "ATCRA7E9")) {
@@ -691,6 +765,16 @@ class ObdClientTest {
         val result = rig.client.readUdsDtcs(ecu10)
         assertEquals(UdsDtcResult.Ok(listOf(Dtc("P0300", DtcCategory.POWERTRAIN, true, 0x09, 0x00)), 0xFF), result)
         assertEquals(listOf("ATSHDA10F1", "ATCRA18DAF110", "1902FF", "ATSHDB33F1", "ATCRA"), rig.sentSince())
+    }
+
+    @Test
+    fun anObdListOnTwentyNineBitUsesPhysicalAddressingAndRefusesOtherAddresses() = runTest {
+        val rig = rig29("03" replies elmText(frame(engine29, 0x43, 0x01, 0x03, 0x00)))
+        val ok = rig.client.readObdDtcs(ecu10, DtcKind.STORED) as UdsDtcResult.Ok
+        assertEquals(listOf("P0300"), ok.dtcs.map { it.code })
+        assertEquals(listOf("ATSHDA10F1", "ATCRA18DAF110", "03", "ATSHDB33F1", "ATCRA"), rig.sentSince())
+        val functional = EcuAddress(0x18DB33F1, 0x18DAF133)
+        expectThrows<IllegalArgumentException> { rig.client.readObdDtcs(functional, DtcKind.STORED) }
     }
 
     @Test

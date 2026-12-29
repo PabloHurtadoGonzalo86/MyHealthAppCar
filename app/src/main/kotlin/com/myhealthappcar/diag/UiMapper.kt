@@ -33,7 +33,8 @@ object UiMapper {
 
     private const val NO_ECU_NOTICE = "Ninguna centralita ha respondido al auto-escaneo."
     private const val POSSIBLE_NAMES_FOOTNOTE =
-        "Los nombres «Posible…» vienen de otros modelos Honda (proyecto opendbc); no están confirmados para este coche."
+        "Los nombres «Posible…» vienen de otros modelos Honda (proyecto opendbc y catálogos de recambios); " +
+            "no están confirmados para este coche."
 
     fun topBar(status: ConnectionStatus, demoMode: Boolean): TopBarState = TopBarState(
         connection = ConnectionChip(label = CHIP_LABEL, status = status),
@@ -122,7 +123,7 @@ object UiMapper {
                     address = "CAN 0x%03X".format(entry.info.address.requestId),
                     status = EcuStatus.RESPONDIO,
                     faultCount = entry.udsFaultCount,
-                    codesUnread = entry.codesUnread,
+                    codesGap = entry.codesGap.takeIf { entry.codesUnread },
                     reference = entry.reference,
                 )
             } + UnverifiedSystem.entries.filter { it !in replaced }

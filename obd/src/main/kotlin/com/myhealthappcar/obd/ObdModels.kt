@@ -138,9 +138,9 @@ public data class EcuInfo(
     public val knownName: String?,
 )
 
-/** Result of a UDS ReadDTCInformation (0x19) request. */
+/** The DTCs of one ECU: result of a UDS ReadDTCInformation (0x19) request, or of an OBD service 03/07/0A sent only to it. */
 public sealed interface UdsDtcResult {
-    /** Positive response 0x59 0x02. [availabilityMask] is the DTCStatusAvailabilityMask byte. */
+    /** Positive response. [availabilityMask] is the DTCStatusAvailabilityMask byte of 0x59 0x02; null for services 03/07/0A. */
     public data class Ok(public val dtcs: List<Dtc>, public val availabilityMask: Int?) : UdsDtcResult
 
     /** Negative response 0x7F [serviceId] [nrc]; [nrcName] comes from the ISO 14229 table (null if not in it). */

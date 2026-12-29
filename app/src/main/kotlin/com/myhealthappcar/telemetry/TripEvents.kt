@@ -52,6 +52,7 @@ internal fun scanData(entries: List<EcuScanEntry>): Map<String, Any?> = mapOf(
             "obd" to entry.info.respondedToObd,
             "uds" to entry.info.respondedToUds,
             "fault_count" to entry.udsFaultCount,
+            "codes_gap" to entry.codesGap.name.lowercase().takeIf { entry.udsFaultCount == null },
             "identification" to entry.identification.entries.associate { (did, answer) -> pidHex(did) to identificationData(answer) },
         )
     },
