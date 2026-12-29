@@ -123,6 +123,7 @@ object UiMapper {
                     status = EcuStatus.RESPONDIO,
                     faultCount = entry.udsFaultCount,
                     codesUnread = entry.codesUnread,
+                    reference = entry.reference,
                 )
             } + UnverifiedSystem.entries.filter { it !in replaced }
                 .map { EcuRow(it.label, "—", EcuStatus.NO_VERIFICADO, null) }

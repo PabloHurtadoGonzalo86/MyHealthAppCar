@@ -38,7 +38,8 @@ fun AppCore.reportText(nowMillis: Long): String = buildString {
                 EcuStatus.SIN_RESPUESTA -> "sin respuesta"
                 EcuStatus.NO_VERIFICADO -> "no verificado (fuera del alcance de OBD estándar)"
             }
-            appendLine("- ${row.name} (${row.address}): $state")
+            val reference = row.reference?.let { ", ref. $it" }.orEmpty()
+            appendLine("- ${row.name} (${row.address}$reference): $state")
         }
         scan.footnote?.let { appendLine(it) }
     }

@@ -254,6 +254,7 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
     /** Dura todo el viaje: lo aprendido parado sigue valiendo tras una reconexion en marcha. */
     private var honda = HondaRecorder()
     private var autoScan = AutoScan()
+    private var contact = CarContact(SystemClock::elapsedRealtime)
 
     /** Solo lo llama `MainActivity` en builds depurables. */
     fun startSelfTest() {
@@ -287,24 +288,29 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
 
     /**
      * Un viaje con el coche real: graba todo y, si la conexion se cae despues de haber funcionado, la recupera sin que
-     * nadie toque el movil. Termina al desconectar o si pasa un rato sin que el coche conteste.
+     * nadie toque el movil. Termina al desconectar o, sola, si el coche pasa unos minutos sin contestar ([CarContact]).
      */
     private suspend fun runTrip() {
         val app = getApplication<Application>()
         telemetry.beginTrip(selfTest)
         honda = HondaRecorder()
         autoScan = AutoScan()
+        contact = CarContact(SystemClock::elapsedRealtime)
         _core.update { it.copy(autoScan = null) }
         TripService.start(app)
+        var endedAlone = false
         try {
-            keepConnected(connect = ::runSession, now = SystemClock::elapsedRealtime) {
+            endedAlone = keepConnected(connect = ::runSession, contact = contact) {
                 _core.update {
                     it.copy(connection = ConnectionStatus.CONECTANDO, error = "Conexión perdida. Reintentando sola…")
                 }
             }
-            _core.update { it.copy(connection = ConnectionStatus.DESCONECTADO) }
+            // El coche apagado no es un error: el ultimo reintento fallido no se queda en pantalla.
+            _core.update {
+                it.copy(connection = ConnectionStatus.DESCONECTADO, error = if (endedAlone) null else it.error)
+            }
         } finally {
-            telemetry.endTrip()
+            telemetry.endTrip(endedAlone)
             TripService.stop(app)
         }
     }
@@ -412,19 +418,22 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
             val now = System.currentTimeMillis()
             val anythingRead = first.supportedPids.isNotEmpty() || first.hasDiagnosticAnswer
             // El de este mismo viaje sigue valiendo tras una reconexion, con su hora; el de otra conexion, no.
+            // Ha vuelto a conectar con el coche ya apagado: la ultima lectura del viaje, con su hora, no se borra por eso.
+            val keepLast = !start.demoMode && !anythingRead && contact.everLive
             val scanned = (autoScan.status as? AutoScanStatus.Done).takeUnless { start.demoMode }
             live.reset()
             live.update(first.readings)
+            noteContact(first.readings)
             _core.update {
                 it.copy(
                     connection = ConnectionStatus.CONECTADO,
                     error = null,
                     scanHint = null,
                     adapterInfo = info,
-                    snapshot = first,
+                    snapshot = if (keepLast) it.snapshot else first,
                     live = live.toUiState(),
                     lastContactMillis = now,
-                    lastReadAtMillis = now.takeIf { anythingRead },
+                    lastReadAtMillis = if (keepLast) it.lastReadAtMillis else now.takeIf { anythingRead },
                     readAttempted = true,
                     scanEntries = scanned?.entries,
                     scanProgress = if (scanned == null) 0 else 100,
@@ -455,6 +464,11 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
         if (!start.demoMode) telemetry.record("error", mapOf("message" to failure))
         failSession(failure)
         return connected
+    }
+
+    /** La velocidad leida, no la supuesta: si falta, el coche sigue como estaba. */
+    private fun noteContact(readings: Map<Int, PidReading>) {
+        if (readings.isNotEmpty()) contact.onLive(readings[LiveSpecs.PID_SPEED]?.value)
     }
 
     private fun recordReadings(readings: Collection<PidReading>) {
@@ -499,6 +513,7 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
             if (_core.value.scanning) {
                 // El auto-escaneo ocupa el adaptador: no se pide nada hasta que acabe.
                 stopped = false
+                contact.onBusy()
                 delay(POLL_DELAY_MS)
                 continue
             }
@@ -528,7 +543,9 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
                 recordFreshCodes(current)
             }
             if (batch.isEmpty()) {
+                if (recording && contact.wentSilent(supported)) return CAR_SILENT
                 // El coche no declara ningun PID en vivo: no se habla con el, asi que no se inventa un "ultimo contacto".
+                contact.onBusy()
                 delay(POLL_DELAY_MS)
                 continue
             }
@@ -542,11 +559,12 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
                 // Los valores que hayan caducado se quitan de la pantalla sin esperar a dar la conexion por perdida.
                 _core.update { it.copy(live = live.toUiState()) }
                 if (emptyCycles >= MAX_EMPTY_CYCLES) {
-                    return "El coche dejó de responder. Comprueba el contacto y el adaptador."
+                    return CAR_SILENT
                 }
             } else {
                 emptyCycles = 0
                 live.update(readings)
+                noteContact(readings)
                 if (recording) recordReadings(readings.values)
                 _core.update { it.copy(live = live.toUiState(), lastContactMillis = System.currentTimeMillis()) }
                 // Justo despues de leer la velocidad, para no sondear centralitas con el coche ya en marcha.
@@ -747,6 +765,7 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
 
     private companion object {
         const val NOT_REFRESHED = "El coche no ha respondido. Se muestra la lectura anterior."
+        const val CAR_SILENT = "El coche dejó de responder. Comprueba el contacto y el adaptador."
         const val POLL_DELAY_MS = 400L
         const val SLOW_PER_CYCLE = 2
         const val MAX_EMPTY_CYCLES = 8

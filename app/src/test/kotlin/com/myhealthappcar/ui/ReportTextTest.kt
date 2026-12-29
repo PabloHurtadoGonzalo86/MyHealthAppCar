@@ -6,6 +6,7 @@ import com.myhealthappcar.obd.Dtc
 import com.myhealthappcar.obd.DtcCategory
 import com.myhealthappcar.obd.EcuAddress
 import com.myhealthappcar.obd.EcuInfo
+import com.myhealthappcar.obd.HondaReadResult
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -30,6 +31,18 @@ class ReportTextTest {
         assertTrue(lines.any { it.endsWith("(CAN 0x7E0): respondió, 1 código") })
         assertTrue(lines.any { it.endsWith("(CAN 0x7E1): respondió, 3 códigos") })
         assertTrue(lines.any { it.endsWith("(CAN 0x7E2): respondió, 0 códigos") })
+    }
+
+    @Test
+    fun thePartNumberIsReportedOnlyWhenItIsText() {
+        val e5 = EcuScanEntry(EcuInfo(EcuAddress(0x18DAE5F1, 0x18DAF1E5), false, true, null), udsFaultCount = null)
+        fun line(answer: HondaReadResult?) = report(AppCore(scanEntries = listOf(e5.copy(identification = mapOf(0xF181 to answer)))))
+            .single { "0x18DAE5F1" in it }
+        val state = "respondió, códigos sin leer"
+        assertTrue(line(HondaReadResult.Ok("AB-1".map { it.code } + 0)).endsWith("(CAN 0x18DAE5F1, ref. AB-1): $state"))
+        assertTrue(line(HondaReadResult.Ok(listOf(1, 2))).endsWith("(CAN 0x18DAE5F1): $state"))
+        assertTrue(line(HondaReadResult.Negative(0x11)).endsWith("(CAN 0x18DAE5F1): $state"))
+        assertTrue(line(null).endsWith("(CAN 0x18DAE5F1): $state"))
     }
 
     @Test

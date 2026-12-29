@@ -3,7 +3,7 @@ package com.myhealthappcar.obd
 /** One Honda-specific value: the 29-bit address of the ECU that holds it and its two-byte data identifier. */
 public data class HondaRead(val ecu: Int, val did: Int)
 
-/** What an ECU said to a [HondaRead]. */
+/** What an ECU said to a [HondaRead] or to one of [EcuIdentification.DIDS]. */
 public sealed interface HondaReadResult {
     /** The bytes that follow the identifier, exactly as received. Their meaning is not verified for this vehicle. */
     public data class Ok(val data: List<Int>) : HondaReadResult
@@ -15,7 +15,8 @@ public sealed interface HondaReadResult {
 }
 
 /**
- * The only UDS ReadDataByIdentifier (service 0x22, read-only) requests the library may send.
+ * The UDS ReadDataByIdentifier (service 0x22, read-only) requests with live values. The library may send no others, apart
+ * from the two of [EcuIdentification].
  *
  * Source: the community signal sets of OBDb, read on 2026-12-24. Identifiers of ECUs 60, 28 and 0E come from
  * https://github.com/OBDb/Honda-Jazz; 2A and 01 from https://github.com/OBDb/Honda-CR-V-Hybrid. Only 60 and 28 have

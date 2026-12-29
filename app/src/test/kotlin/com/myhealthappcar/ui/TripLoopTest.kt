@@ -4,6 +4,7 @@ import com.myhealthappcar.obd.HondaRead
 import com.myhealthappcar.obd.HondaReadResult
 import com.myhealthappcar.telemetry.LocationAccess
 import com.myhealthappcar.telemetry.TelemetryStatus
+import com.myhealthappcar.telemetry.endedData
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.currentTime
@@ -45,15 +46,17 @@ class TripLoopTest {
     @Test
     fun `si la primera conexion falla no se insiste`() = runTest {
         var attempts = 0
-        keepConnected(connect = { attempts++; false }, now = { currentTime }, onLost = {})
+        assertFalse(keepConnected(connect = { attempts++; false }, contact = CarContact { currentTime }, onLost = {}))
         assertEquals(1, attempts)
     }
 
     @Test
     fun `una caida se recupera sola y el plazo vuelve a empezar`() = runTest {
+        val contact = CarContact { currentTime }
         val results = ArrayDeque(listOf(true, false, false, true))
         var lost = 0
-        keepConnected(connect = { results.removeFirstOrNull() ?: false }, now = { currentTime }, onLost = { lost++ })
+        val connect = suspend { (results.removeFirstOrNull() ?: false).also { if (it) contact.onLive(speed = 50.0) } }
+        assertTrue(keepConnected(connect, contact, onLost = { lost++ }))
         // 3 intentos hasta recuperarla y, desde ahi, 10 minutos a uno cada 10 s.
         assertEquals(3 + 60, lost)
         assertEquals(630_000L, currentTime)
@@ -61,15 +64,97 @@ class TripLoopTest {
 
     @Test
     fun `una caida tras dos horas de viaje tambien se reintenta`() = runTest {
+        val contact = CarContact { currentTime }
         var attempts = 0
         val connect = suspend {
             attempts++
-            if (attempts <= 2) delay(7_200_000)
+            if (attempts <= 2) {
+                delay(7_200_000)
+                contact.onLive(speed = 50.0)
+            }
             attempts <= 2
         }
-        keepConnected(connect = connect, now = { currentTime }, onLost = {})
+        keepConnected(connect, contact, onLost = {})
         // Dos sesiones de dos horas y, tras la segunda, 10 minutos de intentos cada 10 s.
         assertEquals(2 + 60, attempts)
+    }
+
+    @Test
+    fun `si el movil se duerme y el ultimo dato ya es viejo se reintenta por lo menos una vez`() = runTest {
+        val contact = CarContact { currentTime }
+        var attempts = 0
+        val connect = suspend {
+            if (attempts++ == 0) {
+                contact.onLive(speed = 0.0)
+                delay(1_200_000)
+            }
+            attempts == 1
+        }
+        assertTrue(keepConnected(connect, contact, onLost = {}))
+        assertEquals(2, attempts)
+    }
+
+    @Test
+    fun `sin nada que pedir en vivo se distingue el coche callado del que no da esos datos`() {
+        val contact = CarContact { 0 }
+        assertTrue(contact.wentSilent(emptySet()))
+        assertFalse(contact.wentSilent(setOf(0x01, 0x1C)))
+        contact.onLive(speed = 0.0)
+        assertTrue(contact.wentSilent(setOf(0x01, 0x1C)))
+    }
+
+    @Test
+    fun `con el coche ya parado el viaje termina solo a los cinco minutos`() = runTest {
+        val contact = CarContact { currentTime }
+        var first = true
+        val connect = suspend {
+            if (first) {
+                contact.onLive(speed = 0.0)
+                // La ultima tanda llega sin velocidad: el coche sigue parado.
+                contact.onLive(speed = null)
+            }
+            first.also { first = false }
+        }
+        assertTrue(keepConnected(connect, contact, onLost = {}))
+        assertEquals(300_000L, currentTime)
+    }
+
+    @Test
+    fun `que el adaptador conecte con el coche apagado no alarga el viaje`() = runTest {
+        val contact = CarContact { currentTime }
+        var attempts = 0
+        val connect = suspend {
+            if (attempts++ == 0) contact.onLive(speed = 0.0)
+            true
+        }
+        assertTrue(keepConnected(connect, contact, onLost = {}))
+        assertEquals(300_000L, currentTime)
+    }
+
+    @Test
+    fun `volver a arrancar a los cuatro minutos sigue siendo el mismo viaje`() = runTest {
+        val contact = CarContact { currentTime }
+        contact.onLive(speed = 0.0)
+        delay(240_000)
+        assertFalse(contact.lost())
+        contact.onLive(speed = 30.0)
+        delay(599_999)
+        assertFalse(contact.lost())
+        delay(1)
+        assertTrue(contact.lost())
+        contact.onBusy()
+        assertFalse(contact.lost())
+    }
+
+    @Test
+    fun `el final del viaje dice si ha sido solo`() {
+        assertEquals(mapOf("state" to "ended"), endedData(alone = false))
+        assertEquals(mapOf("state" to "ended", "reason" to "car_silent"), endedData(alone = true))
+        val status = TelemetryStatus(events = 12, endedAlone = true)
+        val rows = AppCore(demoMode = false).conexionState(0, telemetry = status).details.associate { it.label to it.value }
+        assertEquals("Terminado solo · 12 datos", rows["Viaje"])
+        val byHand = AppCore(demoMode = false).conexionState(0, telemetry = status.copy(endedAlone = false)).details
+        assertEquals("Terminado · 12 datos", byHand.single { it.label == "Viaje" }.value)
     }
 
     @Test

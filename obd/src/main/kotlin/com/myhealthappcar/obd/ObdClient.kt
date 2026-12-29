@@ -336,25 +336,53 @@ public class ObdClient(private val transport: ObdTransport) {
             throw ObdProtocolException("Las lecturas de Honda necesitan CAN de 29 bits")
         }
         val requestId = 0x18DA00F1 or (read.ecu shl 8)
-        val responseId = CanAddressing.responseIdFor29Bit(requestId)
-        try {
-            selectHeader(can.headerCommand(requestId))
-            selectFilter(can.receiveFilterCommand(responseId))
-            val sid = UdsDefinitions.SID_READ_DATA_BY_IDENTIFIER
-            val reply = request(listOf(sid, read.did shr 8, read.did and 0xFF))
-            reply.failIfUnusable("Lectura de Honda ${read.did.toString(16).uppercase()}")
-            val mine = reply.messages.filter { it.canId == responseId }.map { it.data }
-            val positive = mine.firstOrNull {
-                it.size > 3 && it[0] == sid + UdsDefinitions.POSITIVE_OFFSET && ((it[1] shl 8) or it[2]) == read.did
-            }
-            val negative = mine.lastOrNull { it.size >= 3 && it[0] == UdsDefinitions.NEGATIVE_RESPONSE && it[1] == sid }
-            when {
-                positive != null -> HondaReadResult.Ok(positive.drop(3))
-                negative != null -> HondaReadResult.Negative(negative[2])
-                else -> HondaReadResult.NoResponse
-            }
-        } finally {
-            withContext(NonCancellable) { restoreFunctionalDefaults(can, restoreTimeout = false) }
+        readIdentifier(can, EcuAddress(requestId, CanAddressing.responseIdFor29Bit(requestId)), read.did, maxResends = 0)
+    }
+
+    /**
+     * Asks [ecu] for one of [EcuIdentification.DIDS]: which part it is. 29-bit CAN only, answers as in [readHonda]. A `7F 22 78`
+     * (responsePending) is not a result: the request is sent again, at most twice, as in [readUdsDtcs].
+     *
+     * @throws ObdProtocolException when the connection is not 29-bit CAN or the answer is incomplete.
+     */
+    public suspend fun readIdentification(ecu: EcuAddress, did: Int): HondaReadResult = lock.withLock {
+        require(did in EcuIdentification.DIDS) { "Identificador fuera de la lista" }
+        val can = requireCanAddressing()
+        if (can != CanAddressing.TWENTY_NINE_BIT) {
+            throw ObdProtocolException("La identificación de centralitas necesita CAN de 29 bits")
+        }
+        can.requireValid(ecu)
+        readIdentifier(can, ecu, did, MAX_PENDING_RESENDS)
+    }
+
+    private suspend fun readIdentifier(can: CanAddressing, ecu: EcuAddress, did: Int, maxResends: Int): HondaReadResult = try {
+        selectHeader(can.headerCommand(ecu.requestId))
+        selectFilter(can.receiveFilterCommand(ecu.responseId))
+        var result = requestIdentifier(ecu, did)
+        var resends = 0
+        while (result == HondaReadResult.Negative(UdsDefinitions.NRC_RESPONSE_PENDING) && resends < maxResends) {
+            resends++
+            delay(PENDING_RESEND_DELAY_MS)
+            result = requestIdentifier(ecu, did)
+        }
+        result
+    } finally {
+        withContext(NonCancellable) { restoreFunctionalDefaults(can, restoreTimeout = false) }
+    }
+
+    private suspend fun requestIdentifier(ecu: EcuAddress, did: Int): HondaReadResult {
+        val sid = UdsDefinitions.SID_READ_DATA_BY_IDENTIFIER
+        val reply = request(listOf(sid, did shr 8, did and 0xFF))
+        reply.failIfUnusable("Lectura del identificador ${did.toString(16).uppercase()}")
+        val mine = reply.messages.filter { it.canId == ecu.responseId }.map { it.data }
+        val positive = mine.firstOrNull {
+            it.size > 3 && it[0] == sid + UdsDefinitions.POSITIVE_OFFSET && ((it[1] shl 8) or it[2]) == did
+        }
+        val negative = mine.lastOrNull { it.size >= 3 && it[0] == UdsDefinitions.NEGATIVE_RESPONSE && it[1] == sid }
+        return when {
+            positive != null -> HondaReadResult.Ok(positive.drop(3))
+            negative != null -> HondaReadResult.Negative(negative[2])
+            else -> HondaReadResult.NoResponse
         }
     }
 

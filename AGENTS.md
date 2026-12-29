@@ -19,6 +19,7 @@ Hay dos modos:
   `LiveTracker`.
 - `app/.../ui/AutoScan.kt` — el auto-escaneo que la app hace sola en cada viaje: a pasos cortos dentro de la lectura en
   vivo, solo con el coche parado, y sigue donde iba tras cada parada o reconexión.
+- `app/.../ui/TripLoop.kt` — reconexión y final del viaje: `CarContact` decide cuándo el coche está apagado.
 - `app/.../telemetry/` — registro de los viajes reales: graba en el móvil (`TripStore`), servicio en primer plano
   (`TripService`) con ubicación y satélites (`LocationRecorder`) y sensores, batería y red del móvil (`PhoneRecorder`;
   sin micrófono, cámara ni redes o aparatos de alrededor), y envío al servidor del usuario (`TelemetryUploader`). El modo demo nunca se graba ni se
@@ -45,8 +46,10 @@ compileSdk 37.2 (AGP lo descarga si hay licencias aceptadas).
   salvo causa justificada en comentario.
 - **Solo lectura**: toda petición al coche pasa por `ReadOnlyGuard` (solo `01 xx`, `09 xx`, `03`, `07`, `0A`,
   `19 02 FF`, `19 02 0D`, `3E 00` y los 24 `22 xx xx` de `HondaReads`, de OBDb y sin verificar en este coche: se guardan en
-  bruto, se estrenan con el coche parado y los de frenos nunca se piden en marcha). El auto-escaneo automático
-  del viaje solo empieza cada paso (8 direcciones o los códigos de una centralita) justo después de leer 0 km/h. No añadir servicios de escritura/borrado.
+  bruto, se estrenan con el coche parado y los de frenos nunca se piden en marcha; y `22 F1 81` y `22 F1 12` de
+  `EcuIdentification`, la referencia de pieza, sin el VIN ni el número de serie). El auto-escaneo automático
+  del viaje solo empieza cada paso (8 direcciones, los códigos de una centralita o su referencia) justo después de leer 0 km/h; el que se
+  pide a mano no mira la velocidad. No añadir servicios de escritura/borrado.
 - **Nada inventado**: ni descripciones de códigos DTC de memoria (solo decodificación estructural), ni PIDs de
   Honda sin fuente. Lo que no se ha podido verificar se muestra como «—», «sin datos» o «no verificado».
   Los datos del modo demo se rotulan siempre como simulados.

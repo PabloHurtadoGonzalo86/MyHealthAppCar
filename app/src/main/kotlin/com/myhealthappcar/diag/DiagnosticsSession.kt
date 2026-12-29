@@ -3,6 +3,7 @@ package com.myhealthappcar.diag
 import com.myhealthappcar.obd.AdapterInfo
 import com.myhealthappcar.obd.Dtc
 import com.myhealthappcar.obd.DtcKind
+import com.myhealthappcar.obd.EcuIdentification
 import com.myhealthappcar.obd.EcuInfo
 import com.myhealthappcar.obd.HondaRead
 import com.myhealthappcar.obd.HondaReadResult
@@ -19,7 +20,13 @@ data class EcuScanEntry(
     val udsFaultCount: Int?,
     /** Los codigos de esos fallos: permiten no contar dos veces uno que OBD tambien da. */
     val udsFaultCodes: Set<String> = emptySet(),
+    /** Que contesto a cada identificador de [EcuIdentification.DIDS] que se le pidio; null si la lectura fallo. */
+    val identification: Map<Int, HondaReadResult?> = emptyMap(),
 ) {
+    /** La referencia de pieza que da la propia centralita; null si no la da o no es texto. */
+    val reference: String?
+        get() = identification.values.firstNotNullOfOrNull { (it as? HondaReadResult.Ok)?.let { ok -> EcuIdentification.text(ok.data) } }
+
     /** Contesta a UDS, pero su lista de codigos no se pudo leer o interpretar: no se sabe si tiene fallos. */
     val codesUnread: Boolean get() = info.respondedToUds && udsFaultCount == null
 }
@@ -117,7 +124,7 @@ class DiagnosticsSession(private val client: ObdClient) {
     /**
      * Auto-escaneo: sondea las direcciones candidatas del protocolo CAN en uso (11 bits: rango ancho 0x700..0x7EF;
      * 29 bits: todas las 18DAxxF1 salvo F1, que es el propio equipo de diagnostico) y, a las centralitas que contestan a
-     * UDS, les pide la lista de codigos (servicio 0x19 / 02, solo lectura).
+     * UDS, les pide la lista de codigos (servicio 0x19 / 02, solo lectura) y su referencia de pieza ([identify]).
      *
      * @param onProgress porcentaje 0..100 del sondeo.
      */
@@ -127,7 +134,7 @@ class DiagnosticsSession(private val client: ObdClient) {
         }
         val entries = ArrayList<EcuScanEntry>(found.size)
         for ((index, info) in found.withIndex()) {
-            entries += readEcuCodes(info)
+            entries += identify(readEcuCodes(info))
             onProgress(PROBE_SHARE + (100 - PROBE_SHARE) * (index + 1) / found.size)
         }
         onProgress(100)
@@ -153,6 +160,22 @@ class DiagnosticsSession(private val client: ObdClient) {
         return EcuScanEntry(info, faults?.size, faults.orEmpty().mapTo(LinkedHashSet()) { it.code })
     }
 
+    /**
+     * Completa [entry] con lo que la centralita dice que es; solo lectura y solo en CAN de 29 bits (el protocolo de los Honda
+     * de los que salen esos identificadores). Que se niegue o calle no cambia nada de lo que se sabe de sus codigos.
+     */
+    suspend fun identify(entry: EcuScanEntry): EcuScanEntry {
+        val address = entry.info.address
+        if (!entry.info.respondedToUds || address.requestId <= MAX_ELEVEN_BIT_ID) return entry
+        val answers = LinkedHashMap<Int, HondaReadResult?>()
+        for (did in EcuIdentification.DIDS) {
+            val answer = attempt { client.readIdentification(address, did) }
+            answers[did] = answer
+            if (answer is HondaReadResult.Ok && EcuIdentification.text(answer.data) != null) break
+        }
+        return entry.copy(identification = answers)
+    }
+
     private suspend inline fun <T> attempt(block: () -> T): T? = try {
         block()
     } catch (_: ObdTimeoutException) {
@@ -165,5 +188,6 @@ class DiagnosticsSession(private val client: ObdClient) {
         /** Parte del progreso total que ocupa el sondeo de identificadores (el resto, la lectura de codigos UDS). */
         const val PROBE_SHARE = 90
         const val VIN_INFO_TYPE = 0x02
+        const val MAX_ELEVEN_BIT_ID = 0x7FF
     }
 }

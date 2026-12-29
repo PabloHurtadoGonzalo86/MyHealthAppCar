@@ -127,6 +127,7 @@ private fun tripDetails(
 ): List<ConnectionDetail> = buildList {
     val state = when {
         telemetry.recording -> "Grabando · ${telemetry.events} datos"
+        telemetry.endedAlone -> "Terminado solo · ${telemetry.events} datos"
         telemetry.events > 0 -> "Terminado · ${telemetry.events} datos"
         else -> NO_VALUE
     }

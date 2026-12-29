@@ -72,6 +72,7 @@ class UdsDefinitionsTest {
             listOf(0x19, 0x02, 0x0D),
             listOf(0x3E, 0x00),
             listOf(0x22, 0x70, 0x29),
+            listOf(0x22, 0xF1, 0x81), listOf(0x22, 0xF1, 0x12),
         )
         for (request in allowed) assertTrue(request.toString(), ReadOnlyGuard.isAllowed(request))
     }
@@ -85,7 +86,8 @@ class UdsDefinitionsTest {
             listOf(0x10, 0x03), // diagnostic session control
             listOf(0x11, 0x01), // ECU reset
             listOf(0x14, 0xFF, 0xFF, 0xFF), // clear diagnostic information
-            listOf(0x22, 0xF1, 0x90), // read data by identifier (not on the allow-list)
+            listOf(0x22, 0xF1, 0x90), // read data by identifier: the VIN (not on the allow-list)
+            listOf(0x22, 0xF1, 0x8C), // the serial number of the ECU
             listOf(0x22, 0x70), listOf(0x22, 0x70, 0x29, 0x00), listOf(0x22, 0x70, 0x29, 0x70, 0x22),
             listOf(0x2E, 0x70, 0x29), listOf(0x2F, 0x70, 0x29),
             listOf(0x27, 0x01), // security access
@@ -129,10 +131,11 @@ class UdsDefinitionsTest {
     }
 
     @Test
-    fun readDataByIdentifierAcceptsExactlyTheListedHondaIdentifiers() {
+    fun readDataByIdentifierAcceptsExactlyTheListedIdentifiers() {
         val accepted = (0..0xFFFF).filter { ReadOnlyGuard.isAllowed(listOf(0x22, it shr 8, it and 0xFF)) }
         assertEquals(24, HondaReads.ALL.size)
-        assertEquals(HondaReads.ALL.map { it.did }.sorted(), accepted)
+        assertEquals(listOf(0xF181, 0xF112), EcuIdentification.DIDS)
+        assertEquals((HondaReads.ALL.map { it.did } + EcuIdentification.DIDS).sorted(), accepted)
     }
 
     @Test

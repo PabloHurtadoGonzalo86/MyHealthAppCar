@@ -14,6 +14,11 @@ resumen con puntuación, auto-escaneo de centralitas, datos en vivo y códigos d
   y se lee su lista de códigos por UDS (0x19) solo donde contestan.
 - En cada viaje real por CAN de 29 bits ese auto-escaneo se hace **solo**, una vez y únicamente con el coche parado: si
   arrancas se queda en pausa y sigue en la siguiente parada. En «Conexión» se ve cómo va. El botón sigue ahí para repetirlo.
+- En CAN de 29 bits, el auto-escaneo pregunta también a cada centralita su **referencia de pieza** (`22 F1 81` y, si no la
+  da, `22 F1 12`: los identificadores que usa opendbc con otros Honda; sin verificar en este coche). Si contesta con texto,
+  se ve en «Escaneo» y en el informe. Nunca se pide el VIN ni el número de serie de la centralita por esta vía.
+- El viaje **termina solo** si el coche deja de contestar: a los 5 minutos si estaba parado (lo normal es que lo hayas
+  apagado) y a los 10 si iba en marcha (lo normal es un corte del Bluetooth). Para grabar otro hay que volver a conectar.
 - Las centralitas propietarias de Honda (ABS, airbags, carrocería, híbrido) **no están verificadas**: la app las
   muestra como «sin datos» / «no verificado» en lugar de darlas por sanas.
 - No hay tabla de descripciones de códigos DTC escrita de memoria: se muestra el código decodificado

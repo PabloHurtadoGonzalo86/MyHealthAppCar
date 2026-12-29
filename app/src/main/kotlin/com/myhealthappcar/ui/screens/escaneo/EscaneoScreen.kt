@@ -238,6 +238,7 @@ private fun EcuRowView(row: EcuRow) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             BasicText(text = row.name, style = EcuNameStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
             BasicText(text = row.address, style = EcuAddressStyle)
+            row.reference?.let { BasicText(text = stringResource(R.string.escaneo_ecu_reference, it), style = EcuAddressStyle) }
         }
         EcuStatePill(look)
     }

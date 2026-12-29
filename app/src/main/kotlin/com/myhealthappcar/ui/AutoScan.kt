@@ -20,9 +20,16 @@ private const val ALL_DONE = 100
 /** Frenos, servofreno, direccion y airbags en otros Honda (ver [HondaEcuNames]): lo que el OBD estandar no consulta. */
 private val SAFETY_ECUS = HondaReads.BRAKE_ECUS + setOf(0x2B, 0x30, 0x53)
 
+/**
+ * Contestan en el coche real, pero sin nombre conocido o sin dar sus codigos: van pronto para que tambien un viaje corto les
+ * pregunte que pieza son. La B0 va antes que la B3: segun opendbc pueden ser la misma camara.
+ */
+private val UNIDENTIFIED_ECUS = listOf(0xE5, 0xED, 0xB0, 0xB3, 0xD8, 0xB7)
+
 /** Las 256 direcciones de 29 bits, por orden de interes: una parada corta ya da lo mas importante. */
 private val CANDIDATES: List<Int> =
-    (SAFETY_ECUS + HondaEcuNames.addresses + HondaReads.ALL.map { it.ecu } + (0x00..0xFF)).map { 0x18DA00F1 or (it shl 8) }
+    (SAFETY_ECUS + UNIDENTIFIED_ECUS + HondaEcuNames.addresses + HondaReads.ALL.map { it.ecu } + (0x00..0xFF))
+        .map { 0x18DA00F1 or (it shl 8) }
 
 /** Como va el auto-escaneo que la app hace sola en cada viaje. */
 sealed interface AutoScanStatus {
@@ -41,6 +48,7 @@ internal class AutoScan(candidates: List<Int> = CANDIDATES) {
     private val total = candidates.size
     private val pending = ArrayDeque(candidates)
     private val unread = ArrayDeque<EcuInfo>()
+    private val unidentified = ArrayDeque<EcuScanEntry>()
     private val entries = ArrayList<EcuScanEntry>()
     private var failedSteps = 0
 
@@ -69,26 +77,44 @@ internal class AutoScan(candidates: List<Int> = CANDIDATES) {
         return true
     }
 
-    private fun hasWork(): Boolean = status is AutoScanStatus.Pending && (pending.isNotEmpty() || unread.isNotEmpty())
+    private fun hasWork(): Boolean =
+        status is AutoScanStatus.Pending && (pending.isNotEmpty() || unread.isNotEmpty() || unidentified.isNotEmpty())
 
     /** El usuario ha hecho el suyo a mano en este viaje: no hace falta otro. */
     fun replaceWith(manual: List<EcuScanEntry>, atMillis: Long) {
         status = AutoScanStatus.Done(manual, atMillis)
     }
 
-    /** Los codigos de una centralita ya encontrada o, si no queda ninguna, el siguiente lote de direcciones. */
+    /** Los codigos de una centralita ya encontrada; si no queda ninguna, que pieza es una ya leida o el siguiente lote. */
     private suspend fun step(session: DiagnosticsSession) {
         stillStopped = false
         val found = unread.firstOrNull()
-        val valid = if (found != null) readCodes(session, found) else probe(session)
+        val read = unidentified.firstOrNull()
+        val valid = when {
+            found != null -> readCodes(session, found)
+            read != null -> identify(session, read)
+            else -> probe(session)
+        }
         failedSteps = if (valid) 0 else failedSteps + 1
     }
 
     private suspend fun readCodes(session: DiagnosticsSession, ecu: EcuInfo): Boolean {
         val entry = session.readEcuCodes(ecu)
         if (!carAnswers(session)) return false
-        entries += entry
+        unidentified += entry
         unread.removeFirst()
+        return true
+    }
+
+    /**
+     * Que la centralita no diga que pieza es no es un paso fallido; solo se repite, una vez, si despues calla el coche. A la
+     * segunda se sigue con la siguiente: una pregunta optativa no puede dejar sin acabar el escaneo ni perder los codigos.
+     */
+    private suspend fun identify(session: DiagnosticsSession, read: EcuScanEntry): Boolean {
+        val entry = session.identify(read)
+        if (!carAnswers(session) && failedSteps == 0) return false
+        entries += entry
+        unidentified.removeFirst()
         return true
     }
 

@@ -52,6 +52,8 @@ data class EcuRow(
     val status: EcuStatus,
     val faultCount: Int?,
     val codesUnread: Boolean = false,
+    /** Referencia de pieza que da la propia centralita; null si no la da. */
+    val reference: String? = null,
 )
 
 /** [notice]: aviso que el usuario debe ver; [footnote]: aclaracion sobre lo que se lista. */
