@@ -52,7 +52,8 @@ public enum class SimulatedAddressing {
  * Live values vary with the NUMBER OF REQUESTS made (not with wall-clock time), so tests are deterministic and need no
  * delays: request n of a live PID uses `t = n` (n = 0 for the first). Supported commands: ATZ, ATWS, ATD, ATI, ATE0/1,
  * ATL0/1, ATS0/1, ATH0/1, ATCAF0/1, ATSP, ATDP, ATDPN, ATSH hhh, ATCRA [hhh], ATST hh, ATAT0/1/2, ATRV; anything else
- * answers `?` like the real chip. Vehicle requests are answered for services 01, 03, 07, 09, 0A, 3E and 19.
+ * answers `?` like the real chip. Vehicle requests are answered for services 01, 03, 07, 09, 0A, 3E and 19, and
+ * for `22 F1 81` (a made-up part number).
  *
  * On 29 bit `ATSH` also takes 6 or 8 digits and `ATCRA` takes 8 (with `X` wildcards). The header is kept as the chip keeps
  * it: three bytes plus a separate priority byte, 18 by default (datasheet p. 15 and 41), and a 3-digit `ATSH xyz` is stored
@@ -267,9 +268,18 @@ public class SimulatedElmTransport(
             0x0A -> if (ecu.answersObd) dtcList(ecu, 0x4A, faults, PERMANENT_FAULTS) else emptyList()
             0x09 -> if (request.size == 2) mode09(ecu, request[1]) else emptyList()
             0x3E -> if (!isFunctional && request == listOf(0x3E, 0x00)) listOf(listOf(0x7E, 0x00)) else emptyList()
-            0x19 -> if (!isFunctional && request == UdsDefinitions.REQUEST_DTC_BY_STATUS_MASK_FF) udsDtcInformation(ecu, faults) else emptyList()
+            // Every simulated DTC has a fault status, so both read requests get the same list.
+            0x19 -> if (!isFunctional && ReadOnlyGuard.isAllowed(request)) udsDtcInformation(ecu, faults) else emptyList()
+            0x22 -> if (!isFunctional && request == listOf(0x22, 0xF1, 0x81)) identification(ecu) else emptyList()
             else -> emptyList()
         }
+    }
+
+    /** SIMULATED ONLY: a made-up part number, except for the ECU that refuses everything (`7F 22 31`, requestOutOfRange). */
+    private fun identification(ecu: SimulatedEcu): List<List<Int>> = if (ecu.role == Role.UDS_ONLY_NEGATIVE) {
+        listOf(listOf(0x7F, 0x22, 0x31))
+    } else {
+        listOf(listOf(0x62, 0xF1, 0x81) + SIMULATED_PART_NUMBER.map { it.code } + listOf(0, 0))
     }
 
     private fun mode01(ecu: SimulatedEcu, pid: Int, t: Int, faults: Boolean): List<List<Int>> {
@@ -411,6 +421,9 @@ public class SimulatedElmTransport(
 
         /** The simulated VIN: 17 characters, NOT a real VIN. */
         public const val SIMULATED_VIN: String = "SIMULATED0000000X"
+
+        /** What every simulated ECU says it is; NOT a real part number. */
+        public const val SIMULATED_PART_NUMBER: String = "00000-SIM-0000"
 
         /** SIMULATED ONLY: made-up request id of a UDS-only ECU that answers 7F 19 78 (responsePending) before its real answer. */
         public const val UDS_ONLY_PENDING_REQUEST_ID: Int = 0x7A0

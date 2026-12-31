@@ -1,5 +1,6 @@
 package com.myhealthappcar.ui
 
+import com.myhealthappcar.diag.CodesGap
 import com.myhealthappcar.diag.HealthModel
 import com.myhealthappcar.diag.UiMapper
 import com.myhealthappcar.obd.Dtc
@@ -34,11 +35,17 @@ fun AppCore.reportText(nowMillis: Long): String = buildString {
         scan.rows.forEach { row ->
             val state = when (row.status) {
                 EcuStatus.RESPONDIO -> row.faultCount?.let { "respondió, ${codeCount(it)}" }
-                    ?: if (row.codesUnread) "respondió, códigos sin leer" else "respondió"
+                    ?: when (row.codesGap) {
+                        CodesGap.SIN_LEER -> "respondió, códigos sin leer"
+                        CodesGap.NO_LOS_DA -> "respondió, pero no da sus códigos"
+                        CodesGap.SIN_CODIGOS_OBD -> "respondió, sin códigos OBD (su lista completa no la da)"
+                        null -> "respondió"
+                    }
                 EcuStatus.SIN_RESPUESTA -> "sin respuesta"
                 EcuStatus.NO_VERIFICADO -> "no verificado (fuera del alcance de OBD estándar)"
             }
-            appendLine("- ${row.name} (${row.address}): $state")
+            val reference = row.reference?.let { ", ref. $it" }.orEmpty()
+            appendLine("- ${row.name} (${row.address}$reference): $state")
         }
         scan.footnote?.let { appendLine(it) }
     }

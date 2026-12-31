@@ -26,6 +26,13 @@ internal object UdsDefinitions {
     /** `19 02 FF`: reportDTCByStatusMask with every status bit selected. */
     val REQUEST_DTC_BY_STATUS_MASK_FF: List<Int> = listOf(SID_READ_DTC_INFORMATION, SUB_REPORT_DTC_BY_STATUS_MASK, 0xFF)
 
+    /** testFailed, pendingDTC and confirmedDTC: the status bits that mean there is a fault. */
+    const val FAULT_STATUS_BITS = 0x0D
+
+    /** `19 02 0D`: the same read, only for the DTCs with one of [FAULT_STATUS_BITS]. */
+    val REQUEST_DTC_WITH_FAULT_STATUS: List<Int> =
+        listOf(SID_READ_DTC_INFORMATION, SUB_REPORT_DTC_BY_STATUS_MASK, FAULT_STATUS_BITS)
+
     /** `3E 00`: TesterPresent, zeroSubFunction, positive response required. */
     val REQUEST_TESTER_PRESENT: List<Int> = listOf(SID_TESTER_PRESENT, 0x00)
 
@@ -122,9 +129,9 @@ internal object UdsDefinitions {
  *
  *  - `01 xx` (read current data) and `09 xx` (read vehicle information): 2 bytes
  *  - `03`, `07`, `0A` (read stored / pending / permanent DTCs): 1 byte
- *  - `19 02 FF` (UDS ReadDTCInformation, reportDTCByStatusMask)
+ *  - `19 02 FF` and `19 02 0D` (UDS ReadDTCInformation, reportDTCByStatusMask: every DTC, or only those with a fault)
  *  - `3E 00` (UDS TesterPresent)
- *  - `22 xx xx` (UDS ReadDataByIdentifier), only for the identifiers in [HondaReads]
+ *  - `22 xx xx` (UDS ReadDataByIdentifier), only for the identifiers in [HondaReads] and [EcuIdentification]
  *
  * In particular this excludes service 04 (clear DTCs), 08, 10, 11, 14, 27, 28, 2E, 2F, 31, 34 to 38, 3D, 85 and so on.
  * AT commands configure the adapter (never an ECU) and are not subject to this list.
@@ -135,10 +142,13 @@ internal object ReadOnlyGuard {
         return when (request[0]) {
             0x01, 0x09 -> request.size == 2
             0x03, 0x07, 0x0A -> request.size == 1
-            UdsDefinitions.SID_READ_DTC_INFORMATION -> request == UdsDefinitions.REQUEST_DTC_BY_STATUS_MASK_FF
+            UdsDefinitions.SID_READ_DTC_INFORMATION ->
+                request == UdsDefinitions.REQUEST_DTC_BY_STATUS_MASK_FF || request == UdsDefinitions.REQUEST_DTC_WITH_FAULT_STATUS
             UdsDefinitions.SID_TESTER_PRESENT -> request == UdsDefinitions.REQUEST_TESTER_PRESENT
             UdsDefinitions.SID_READ_DATA_BY_IDENTIFIER ->
-                request.size == 3 && HondaReads.isListed((request[1] shl 8) or request[2])
+                request.size == 3 && ((request[1] shl 8) or request[2]).let { did ->
+                    HondaReads.isListed(did) || did in EcuIdentification.DIDS
+                }
             else -> false
         }
     }

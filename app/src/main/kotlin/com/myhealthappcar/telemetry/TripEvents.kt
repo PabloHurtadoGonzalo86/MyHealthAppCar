@@ -3,7 +3,9 @@ package com.myhealthappcar.telemetry
 import com.myhealthappcar.diag.EcuScanEntry
 import com.myhealthappcar.diag.ObdSnapshot
 import com.myhealthappcar.obd.AdapterInfo
+import com.myhealthappcar.obd.EcuIdentification
 import com.myhealthappcar.obd.HondaRead
+import com.myhealthappcar.obd.HondaReadResult
 import com.myhealthappcar.obd.PidReading
 
 /* Traduccion de lo que lee la app a los `data` de cada tipo de evento del contrato. */
@@ -30,6 +32,9 @@ internal fun connectedData(info: AdapterInfo, snapshot: ObdSnapshot): Map<String
     "supported_pids" to snapshot.supportedPids.map(::pidHex),
 )
 
+internal fun endedData(alone: Boolean): Map<String, Any?> =
+    if (alone) linkedMapOf("state" to "ended", "reason" to "car_silent") else mapOf("state" to "ended")
+
 /** Una lista que el coche no contesto va como null, no como vacia. */
 internal fun codesData(snapshot: ObdSnapshot): Map<String, Any?> = linkedMapOf(
     "mil" to snapshot.readiness?.milOn,
@@ -39,14 +44,27 @@ internal fun codesData(snapshot: ObdSnapshot): Map<String, Any?> = linkedMapOf(
     "permanent" to snapshot.permanent?.map { it.code },
 )
 
-internal fun scanData(entries: List<EcuScanEntry>): Map<String, Any?> = mapOf(
+/** Todas las centralitas; en un repaso, [reread] son las que se han vuelto a leer: las demas siguen como estaban. */
+internal fun scanData(entries: List<EcuScanEntry>, reread: Set<Int> = emptySet()): Map<String, Any?> = linkedMapOf<String, Any?>(
     "ecus" to entries.map { entry ->
         linkedMapOf(
-            "request_id" to entry.info.address.requestId.toString(16).uppercase(),
+            "request_id" to pidHex(entry.info.address.requestId),
             "name" to entry.info.knownName,
             "obd" to entry.info.respondedToObd,
             "uds" to entry.info.respondedToUds,
             "fault_count" to entry.udsFaultCount,
+            "codes_gap" to entry.codesGap.name.lowercase().takeIf { entry.udsFaultCount == null },
+            "identification" to entry.identification.entries.associate { (did, answer) -> pidHex(did) to identificationData(answer) },
         )
     },
-)
+).also { data -> if (reread.isNotEmpty()) data["reread"] = reread.map(::pidHex) }
+
+/** Los bytes, y el texto si lo son; `nrc` si la centralita se niega. Null si no contesta o la lectura fallo. */
+private fun identificationData(answer: HondaReadResult?): Map<String, Any?>? = when (answer) {
+    is HondaReadResult.Ok -> linkedMapOf(
+        "data" to answer.data.joinToString("") { pidHex(it) },
+        "text" to EcuIdentification.text(answer.data),
+    )
+    is HondaReadResult.Negative -> mapOf("nrc" to pidHex(answer.nrc))
+    HondaReadResult.NoResponse, null -> null
+}

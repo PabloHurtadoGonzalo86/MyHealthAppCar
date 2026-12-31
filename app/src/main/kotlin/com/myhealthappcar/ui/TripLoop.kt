@@ -7,24 +7,65 @@ import com.myhealthappcar.obd.HondaReads
 import kotlinx.coroutines.delay
 
 private const val RECONNECT_DELAY_MS = 10_000L
+
+/** Sin noticias de un coche que estaba en marcha: lo mas probable es que se haya cortado el Bluetooth. */
 private const val GIVE_UP_MS = 600_000L
+
+/** Sin noticias de un coche que estaba parado: lo mas probable es que lo hayan apagado. */
+private const val PARKED_GIVE_UP_MS = 300_000L
 private const val BITMAP_STEP = 0x20
 
 /** Lo que no cambia en un viaje: norma OBD, sondas presentes, tipo de combustible, valores maximos... Basta una vez. */
 private val FIXED_PIDS = setOf(0x13, 0x1C, 0x1D, 0x4F, 0x50, 0x51, 0x5F)
 
 /**
- * Repite [connect], que dura lo que la sesion y devuelve si hubo conexion. Si la primera falla no insiste: el usuario
- * esta delante y ve el motivo. Despues reintenta hasta pasar [GIVE_UP_MS] seguidos sin conectar.
+ * Cuando fue la ultima vez que el coche dio datos en vivo en este viaje, y si entonces estaba parado. Que el adaptador
+ * conecte no cuenta: tiene corriente con el coche apagado.
  */
-internal suspend fun keepConnected(connect: suspend () -> Boolean, now: () -> Long, onLost: () -> Unit) {
-    if (!connect()) return
-    var lastContact = now()
-    while (now() - lastContact < GIVE_UP_MS) {
+internal class CarContact(private val now: () -> Long) {
+    private var lastAt = now()
+    private var parked = false
+
+    /** Si el coche ha llegado a dar datos en vivo. */
+    var everLive = false
+        private set
+
+    /** [speed] es null si esta vez no ha llegado la velocidad: vale la ultima que se leyo. */
+    fun onLive(speed: Double?) {
+        everLive = true
+        lastAt = now()
+        if (speed != null) parked = speed == 0.0
+    }
+
+    /** Ahora no se le piden datos en vivo (auto-escaneo a mano, o un coche que no los da): eso no es que el coche calle. */
+    fun onBusy() {
+        lastAt = now()
+    }
+
+    /**
+     * Sin nada que pedirle en vivo, si es que ha callado: ya habia dado datos en este viaje, o no ha dicho ni que PIDs
+     * tiene ([declared] vacio) aunque acaba de conectar. Uno que declara otros es un coche que no los da.
+     */
+    fun wentSilent(declared: Set<Int>): Boolean = everLive || declared.isEmpty()
+
+    fun lost(): Boolean = now() - lastAt >= if (parked) PARKED_GIVE_UP_MS else GIVE_UP_MS
+}
+
+/**
+ * Repite [connect], que dura lo que la sesion y devuelve si hubo conexion. Si la primera falla no insiste: el usuario
+ * esta delante y ve el motivo. Despues reintenta hasta que [contact] da el coche por apagado. Devuelve si el viaje ha
+ * terminado asi, solo.
+ */
+internal suspend fun keepConnected(connect: suspend () -> Boolean, contact: CarContact, onLost: () -> Unit): Boolean {
+    if (!connect()) return false
+    // Siempre un reintento por lo menos: si el movil se ha dormido, el ultimo dato ya es viejo al notar la caida.
+    do {
         onLost()
         delay(RECONNECT_DELAY_MS)
-        if (connect()) lastContact = now()
-    }
+        // Que conecte no basta: lo que cuenta es que el coche de datos, y eso lo sabe [contact].
+        val _ = connect()
+    } while (!contact.lost())
+    return true
 }
 
 /** Lo que mas cambia al conducir: pedal, aire y mezcla, y tension y corriente de la bateria hibrida (9A). */

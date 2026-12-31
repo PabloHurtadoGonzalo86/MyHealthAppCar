@@ -33,6 +33,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.myhealthappcar.R
+import com.myhealthappcar.diag.CodesGap
 import com.myhealthappcar.ui.DesignPreviewFrame
 import com.myhealthappcar.ui.MainScaffold
 import com.myhealthappcar.ui.components.Footnote
@@ -238,6 +239,7 @@ private fun EcuRowView(row: EcuRow) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             BasicText(text = row.name, style = EcuNameStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
             BasicText(text = row.address, style = EcuAddressStyle)
+            row.reference?.let { BasicText(text = stringResource(R.string.escaneo_ecu_reference, it), style = EcuAddressStyle) }
         }
         EcuStatePill(look)
     }
@@ -248,7 +250,12 @@ private fun ecuStateLook(row: EcuRow): EcuStateLook = when (row.status) {
     EcuStatus.RESPONDIO -> {
         val faults = row.faultCount
         if (faults == null) {
-            val text = if (row.codesUnread) R.string.escaneo_ecu_codes_unread else R.string.escaneo_ecu_responded_unknown_count
+            val text = when (row.codesGap) {
+                CodesGap.SIN_LEER -> R.string.escaneo_ecu_codes_unread
+                CodesGap.NO_LOS_DA -> R.string.escaneo_ecu_codes_refused
+                CodesGap.SIN_CODIGOS_OBD -> R.string.escaneo_ecu_codes_obd_only
+                null -> R.string.escaneo_ecu_responded_unknown_count
+            }
             EcuStateLook(stringResource(text), AppColors.InkMuted, AppColors.SurfaceRaised)
         } else {
             val text = pluralStringResource(R.plurals.escaneo_ecu_responded, faults, faults)

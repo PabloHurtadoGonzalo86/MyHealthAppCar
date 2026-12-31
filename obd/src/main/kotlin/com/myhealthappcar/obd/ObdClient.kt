@@ -209,11 +209,8 @@ public class ObdClient(private val transport: ObdTransport) {
      * there are codes is unknown and an [ObdProtocolException] is thrown.
      */
     public suspend fun readDtcReport(kind: DtcKind): DtcReport? = lock.withLock {
-        val (mode, responseSid) = when (kind) {
-            DtcKind.STORED -> 0x03 to 0x43
-            DtcKind.PENDING -> 0x07 to 0x47
-            DtcKind.PERMANENT -> 0x0A to 0x4A
-        }
+        val mode = kind.service
+        val responseSid = mode + UdsDefinitions.POSITIVE_OFFSET
         ensureFunctionalDefaults()
         val reply = request(listOf(mode))
         reply.failIfUnusable("Lectura de DTC (servicio ${mode.toHex2()})")
@@ -231,6 +228,13 @@ public class ObdClient(private val transport: ObdTransport) {
         }
         DtcReport(merged.values.toList(), ecuIds)
     }
+
+    private val DtcKind.service: Int
+        get() = when (this) {
+            DtcKind.STORED -> 0x03
+            DtcKind.PENDING -> 0x07
+            DtcKind.PERMANENT -> 0x0A
+        }
 
     /** Whether the [answers] to a DTC request, none of which has a code, prove that there are none. */
     private fun ParsedReply.isConclusive(mode: Int, answers: List<CanMessage>): Boolean {
@@ -313,13 +317,34 @@ public class ObdClient(private val transport: ObdTransport) {
     public suspend fun readUdsDtcs(ecu: EcuAddress): UdsDtcResult = lock.withLock {
         val can = requireCanAddressing()
         can.requireValid(ecu)
-        try {
-            selectHeader(can.headerCommand(ecu.requestId))
-            selectFilter(can.receiveFilterCommand(ecu.responseId))
-            readUdsDtcsSelected(ecu)
-        } finally {
-            withContext(NonCancellable) { restoreFunctionalDefaults(can, restoreTimeout = false) }
-        }
+        askingOnly(can, ecu) { readUdsDtcsSelected(ecu) }
+    }
+
+    /**
+     * Service 03, 07 or 0A sent to the physical address [ecu] instead of to every OBD ECU, for one that refuses
+     * [readUdsDtcs] with serviceNotSupported. The answer is `<SID> <count> <DTC pairs...>`, as in [readDtcReport]; a list
+     * that is not exactly as long as it announces is an error, never "no codes". Refusals, silence, responsePending and the
+     * restored adapter are as in [readUdsDtcs].
+     *
+     * An empty list says less than an empty [readUdsDtcs]: these services only cover the codes OBD asks for.
+     *
+     * @throws ObdProtocolException when not connected to a CAN protocol, the adapter rejects the header or the filter, or
+     *   the reply is malformed.
+     * @throws IllegalArgumentException when [ecu] does not fit the protocol in use.
+     */
+    public suspend fun readObdDtcs(ecu: EcuAddress, kind: DtcKind): UdsDtcResult = lock.withLock {
+        val can = requireCanAddressing()
+        can.requireValid(ecu)
+        askingOnly(can, ecu) { readObdDtcsSelected(ecu, kind.service) }
+    }
+
+    /** Runs [block] with the adapter talking only to [ecu], and goes back to asking every ECU whatever happens. */
+    private suspend fun <T> askingOnly(can: CanAddressing, ecu: EcuAddress, block: suspend () -> T): T = try {
+        selectHeader(can.headerCommand(ecu.requestId))
+        selectFilter(can.receiveFilterCommand(ecu.responseId))
+        block()
+    } finally {
+        withContext(NonCancellable) { restoreFunctionalDefaults(can, restoreTimeout = false) }
     }
 
     /**
@@ -336,25 +361,50 @@ public class ObdClient(private val transport: ObdTransport) {
             throw ObdProtocolException("Las lecturas de Honda necesitan CAN de 29 bits")
         }
         val requestId = 0x18DA00F1 or (read.ecu shl 8)
-        val responseId = CanAddressing.responseIdFor29Bit(requestId)
-        try {
-            selectHeader(can.headerCommand(requestId))
-            selectFilter(can.receiveFilterCommand(responseId))
-            val sid = UdsDefinitions.SID_READ_DATA_BY_IDENTIFIER
-            val reply = request(listOf(sid, read.did shr 8, read.did and 0xFF))
-            reply.failIfUnusable("Lectura de Honda ${read.did.toString(16).uppercase()}")
-            val mine = reply.messages.filter { it.canId == responseId }.map { it.data }
-            val positive = mine.firstOrNull {
-                it.size > 3 && it[0] == sid + UdsDefinitions.POSITIVE_OFFSET && ((it[1] shl 8) or it[2]) == read.did
+        readIdentifier(can, EcuAddress(requestId, CanAddressing.responseIdFor29Bit(requestId)), read.did, maxResends = 0)
+    }
+
+    /**
+     * Asks [ecu] for one of [EcuIdentification.DIDS]: which part it is. 29-bit CAN only, answers as in [readHonda]. A `7F 22 78`
+     * (responsePending) is not a result: the request is sent again, at most twice, as in [readUdsDtcs].
+     *
+     * @throws ObdProtocolException when the connection is not 29-bit CAN or the answer is incomplete.
+     */
+    public suspend fun readIdentification(ecu: EcuAddress, did: Int): HondaReadResult = lock.withLock {
+        require(did in EcuIdentification.DIDS) { "Identificador fuera de la lista" }
+        val can = requireCanAddressing()
+        if (can != CanAddressing.TWENTY_NINE_BIT) {
+            throw ObdProtocolException("La identificación de centralitas necesita CAN de 29 bits")
+        }
+        can.requireValid(ecu)
+        readIdentifier(can, ecu, did, MAX_PENDING_RESENDS)
+    }
+
+    private suspend fun readIdentifier(can: CanAddressing, ecu: EcuAddress, did: Int, maxResends: Int): HondaReadResult =
+        askingOnly(can, ecu) {
+            var result = requestIdentifier(ecu, did)
+            var resends = 0
+            while (result == HondaReadResult.Negative(UdsDefinitions.NRC_RESPONSE_PENDING) && resends < maxResends) {
+                resends++
+                delay(PENDING_RESEND_DELAY_MS)
+                result = requestIdentifier(ecu, did)
             }
-            val negative = mine.lastOrNull { it.size >= 3 && it[0] == UdsDefinitions.NEGATIVE_RESPONSE && it[1] == sid }
-            when {
-                positive != null -> HondaReadResult.Ok(positive.drop(3))
-                negative != null -> HondaReadResult.Negative(negative[2])
-                else -> HondaReadResult.NoResponse
-            }
-        } finally {
-            withContext(NonCancellable) { restoreFunctionalDefaults(can, restoreTimeout = false) }
+            result
+        }
+
+    private suspend fun requestIdentifier(ecu: EcuAddress, did: Int): HondaReadResult {
+        val sid = UdsDefinitions.SID_READ_DATA_BY_IDENTIFIER
+        val reply = request(listOf(sid, did shr 8, did and 0xFF))
+        reply.failIfUnusable("Lectura del identificador ${did.toString(16).uppercase()}")
+        val mine = reply.messages.filter { it.canId == ecu.responseId }.map { it.data }
+        val positive = mine.firstOrNull {
+            it.size > 3 && it[0] == sid + UdsDefinitions.POSITIVE_OFFSET && ((it[1] shl 8) or it[2]) == did
+        }
+        val negative = mine.lastOrNull { it.size >= 3 && it[0] == UdsDefinitions.NEGATIVE_RESPONSE && it[1] == sid }
+        return when {
+            positive != null -> HondaReadResult.Ok(positive.drop(3))
+            negative != null -> HondaReadResult.Negative(negative[2])
+            else -> HondaReadResult.NoResponse
         }
     }
 
@@ -391,7 +441,7 @@ public class ObdClient(private val transport: ObdTransport) {
      * @throws ObdTimeoutException after three consecutive probes without any adapter answer.
      */
     public suspend fun scanEcus(
-        candidateRequestIds: IntProgression? = null,
+        candidateRequestIds: Iterable<Int>? = null,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): List<EcuInfo> = lock.withLock {
         val can = requireCanAddressing()
@@ -492,10 +542,20 @@ public class ObdClient(private val transport: ObdTransport) {
         }
     }
 
+    /**
+     * Asks for every DTC. If that list arrives cut short (an ELM327 clone lost the middle of a 227-byte one), asks once more
+     * for the DTCs with a fault only: that list is short, and it is the one that tells whether something is wrong.
+     */
     private suspend fun readUdsDtcsSelected(ecu: EcuAddress): UdsDtcResult {
+        var query = UdsDefinitions.REQUEST_DTC_BY_STATUS_MASK_FF
         var resends = 0
         while (true) {
-            val reply = request(UdsDefinitions.REQUEST_DTC_BY_STATUS_MASK_FF, UDS_TIMEOUT_MS)
+            val reply = request(query, UDS_TIMEOUT_MS)
+            if (reply.incompleteMessages > 0 && query == UdsDefinitions.REQUEST_DTC_BY_STATUS_MASK_FF) {
+                query = UdsDefinitions.REQUEST_DTC_WITH_FAULT_STATUS
+                delay(CUT_LIST_DELAY_MS)
+                continue
+            }
             reply.failIfUnusable("UDS 0x19")
             val mine = reply.messages.filter { it.canId == null || it.canId == ecu.responseId }
             val sid = UdsDefinitions.SID_READ_DTC_INFORMATION
@@ -504,17 +564,45 @@ public class ObdClient(private val transport: ObdTransport) {
                     it.data[1] == UdsDefinitions.SUB_REPORT_DTC_BY_STATUS_MASK
             }
             if (positive != null) return parseUdsPositive(positive.data)
-            val negatives = mine.filter { it.data.size >= 3 && it.data[0] == UdsDefinitions.NEGATIVE_RESPONSE && it.data[1] == sid }
-            val conclusive = negatives.firstOrNull { it.data[2] != UdsDefinitions.NRC_RESPONSE_PENDING }
-            if (conclusive != null) return UdsDtcResult.Negative(sid, conclusive.data[2], UdsDefinitions.nrcName(conclusive.data[2]))
-            if (negatives.isEmpty()) return UdsDtcResult.NoResponse
-            if (resends >= MAX_PENDING_RESENDS) {
-                val pending = UdsDefinitions.NRC_RESPONSE_PENDING
-                return UdsDtcResult.Negative(sid, pending, UdsDefinitions.nrcName(pending))
-            }
+            withoutAnswer(sid, mine, mayWait = resends < MAX_PENDING_RESENDS)?.let { return it }
             resends++
             delay(PENDING_RESEND_DELAY_MS)
         }
+    }
+
+    private suspend fun readObdDtcsSelected(ecu: EcuAddress, mode: Int): UdsDtcResult {
+        var resends = 0
+        while (true) {
+            val reply = request(listOf(mode), UDS_TIMEOUT_MS)
+            reply.failIfUnusable("Servicio ${mode.toHex2()} a una centralita")
+            val mine = reply.messages.filter { it.canId == null || it.canId == ecu.responseId }
+            val positive = mine.firstOrNull { it.data.size >= 2 && it.data[0] == mode + UdsDefinitions.POSITIVE_OFFSET }?.data
+            if (positive != null) {
+                val dtcs = DtcDecoder.decodeObdPayload(positive)
+                if (dtcs.size != positive[1]) {
+                    throw ObdProtocolException("Servicio ${mode.toHex2()}: anuncia ${positive[1]} códigos y llegan ${dtcs.size}")
+                }
+                return UdsDtcResult.Ok(dtcs, availabilityMask = null)
+            }
+            withoutAnswer(mode, mine, mayWait = resends < MAX_PENDING_RESENDS)?.let { return it }
+            resends++
+            delay(PENDING_RESEND_DELAY_MS)
+        }
+    }
+
+    /**
+     * What the ECU says in [mine] when it has not answered [sid]: its refusal, or silence. Null when it only asks for more
+     * time (`7F <sid> 78`, responsePending) and the request can be sent again ([mayWait]).
+     */
+    private fun withoutAnswer(sid: Int, mine: List<CanMessage>, mayWait: Boolean): UdsDtcResult? {
+        val refusals = mine.map { it.data }
+            .filter { it.size >= 3 && it[0] == UdsDefinitions.NEGATIVE_RESPONSE && it[1] == sid }
+            .map { it[2] }
+        if (refusals.isEmpty()) return UdsDtcResult.NoResponse
+        val nrc = refusals.firstOrNull { it != UdsDefinitions.NRC_RESPONSE_PENDING }
+        if (nrc == null && mayWait) return null
+        val given = nrc ?: UdsDefinitions.NRC_RESPONSE_PENDING
+        return UdsDtcResult.Negative(sid, given, UdsDefinitions.nrcName(given))
     }
 
     private fun parseUdsPositive(data: List<Int>): UdsDtcResult.Ok {
@@ -681,5 +769,8 @@ public class ObdClient(private val transport: ObdTransport) {
         private const val MAX_CONSECUTIVE_PROBE_TIMEOUTS = 3
         private const val MAX_PENDING_RESENDS = 2
         private const val PENDING_RESEND_DELAY_MS = 250L
+
+        /** Time for the ECU to finish sending the list that was cut short; its frames would mix with the next answer. */
+        private const val CUT_LIST_DELAY_MS = 1_000L
     }
 }

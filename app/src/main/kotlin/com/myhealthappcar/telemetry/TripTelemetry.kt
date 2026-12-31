@@ -22,6 +22,8 @@ import java.util.UUID
 /** Lo que la pantalla Conexion cuenta del registro. */
 data class TelemetryStatus(
     val recording: Boolean = false,
+    /** El ultimo viaje lo ha terminado la app, porque el coche dejo de contestar. */
+    val endedAlone: Boolean = false,
     /** Datos guardados en el viaje en curso o en el ultimo. */
     val events: Long = 0,
     /** Cuantos de ellos son posiciones. */
@@ -65,7 +67,7 @@ class TripTelemetry private constructor(context: Context) {
         val store = if (selfTest) selfTestTrips else trips
         val id = UUID.randomUUID().toString()
         active = store
-        _status.update { it.copy(recording = true, events = 0, locations = 0, problem = null) }
+        _status.update { it.copy(recording = true, endedAlone = false, events = 0, locations = 0, problem = null) }
         writes.trySend { store.begin(id) }
         record("session", mapOf("state" to "started"))
     }
@@ -83,12 +85,13 @@ class TripTelemetry private constructor(context: Context) {
         }
     }
 
+    /** [alone]: sin que el usuario desconecte. */
     @Synchronized
-    fun endTrip() {
+    fun endTrip(alone: Boolean) {
         val store = active ?: return
-        record("session", mapOf("state" to "ended"))
+        record("session", endedData(alone))
         active = null
-        _status.update { it.copy(recording = false) }
+        _status.update { it.copy(recording = false, endedAlone = alone) }
         writes.trySend {
             store.end()
             wakeUploader.trySend(Unit)

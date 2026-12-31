@@ -18,8 +18,8 @@ android {
         applicationId = "com.myhealthappcar"
         minSdk = 26
         targetSdk = 37
-        versionCode = 8
-        versionName = "0.5.1"
+        versionCode = 14
+        versionName = "0.9.0"
     }
 
     buildTypes {
