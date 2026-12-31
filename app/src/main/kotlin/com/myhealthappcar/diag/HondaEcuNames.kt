@@ -20,7 +20,9 @@ data class PossibleEcu(val name: String, val replaces: UnverifiedSystem? = null)
  *
  * La B3 sale de un comentario de `values.py`: en un Civic la camara contesta en B0 y en B3. La E5 no esta en opendbc: el
  * coche real da ahi una referencia de pieza 1C801, y 1C800 es el convertidor de 12 V de otros hibridos Honda
- * (https://www.hondapartsnow.com/genuine/honda~converter~12v~1c800-5k1-n03.html).
+ * (https://www.hondapartsnow.com/genuine/honda~converter~12v~1c800-5k1-n03.html). La ED tampoco: da una referencia 38898 y la
+ * EF una 38897, que en el boletin 24-063 de Honda (Civic 2024 de EE. UU.) son «CANGW Internal» y «CAN-Gateway», las dos de la
+ * pasarela (https://static.nhtsa.gov/odi/tsbs/2024/MC-11000275-0001.pdf).
  */
 object HondaEcuNames {
     private val BY_ADDRESS: Map<Int, PossibleEcu> = mapOf(
@@ -37,6 +39,7 @@ object HondaEcuNames {
         0xB3 to PossibleEcu("Posible: cámara delantera (B3)"),
         0xB5 to PossibleEcu("Posible: cámara delantera", UnverifiedSystem.ASISTENCIA),
         0xE5 to PossibleEcu("Posible: convertidor de 12 V"),
+        0xED to PossibleEcu("Posible: pasarela, parte interna"),
         0xEF to PossibleEcu("Posible: pasarela (gateway)"),
     )
 

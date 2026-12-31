@@ -254,6 +254,7 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
     /** Dura todo el viaje: lo aprendido parado sigue valiendo tras una reconexion en marcha. */
     private var honda = HondaRecorder()
     private var autoScan = AutoScan()
+    private var codesReview = CodesReview(autoScan)
     private var contact = CarContact(SystemClock::elapsedRealtime)
 
     /** Solo lo llama `MainActivity` en builds depurables. */
@@ -295,6 +296,7 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
         telemetry.beginTrip(selfTest)
         honda = HondaRecorder()
         autoScan = AutoScan()
+        codesReview = CodesReview(autoScan)
         contact = CarContact(SystemClock::elapsedRealtime)
         _core.update { it.copy(autoScan = null) }
         TripService.start(app)
@@ -576,7 +578,7 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Un paso del auto-escaneo del viaje. Al acabar se publica y se graba igual que uno pedido a mano. */
     private suspend fun advanceAutoScan(current: DiagnosticsSession, stopped: Boolean) {
-        if (!autoScan.advance(current, stopped, System::currentTimeMillis)) return
+        if (!autoScan.advance(current, stopped, System::currentTimeMillis)) return reviewCodes(current, stopped)
         val status = autoScan.status
         _core.update { it.autoScanned(status) }
         when (status) {
@@ -584,6 +586,15 @@ class HealthViewModel(application: Application) : AndroidViewModel(application) 
             is AutoScanStatus.Done -> telemetry.record("scan", scanData(status.entries))
             AutoScanStatus.Failed -> telemetry.record("error", mapOf("message" to "Auto-escaneo no completado"))
         }
+    }
+
+    /** Con el auto-escaneo ya hecho, el repaso de los codigos de cada centralita: se publica y se graba como otro escaneo. */
+    private suspend fun reviewCodes(current: DiagnosticsSession, stopped: Boolean) {
+        val reread = codesReview.advance(current, stopped, System::currentTimeMillis)
+        val status = autoScan.status
+        if (reread.isEmpty() || status !is AutoScanStatus.Done) return
+        _core.update { it.autoScanned(status) }
+        telemetry.record("scan", scanData(status.entries, reread))
     }
 
     /** Relee los codigos cada cierto tiempo durante un viaje: uno que aparezca en marcha queda registrado y a la vista. */

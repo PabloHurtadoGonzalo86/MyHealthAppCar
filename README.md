@@ -16,6 +16,9 @@ resumen con puntuación, auto-escaneo de centralitas, datos en vivo y códigos d
   que no hay ninguno, «Sin códigos OBD», que no es una lista completa. En ninguno de los dos casos se da por sana.
 - En cada viaje real por CAN de 29 bits ese auto-escaneo se hace **solo**, una vez y únicamente con el coche parado: si
   arrancas se queda en pausa y sigue en la siguiente parada. En «Conexión» se ve cómo va. El botón sigue ahí para repetirlo.
+- Una vez hecho, los **códigos de cada centralita se vuelven a leer** cada 10 minutos o, si vas en marcha, en la primera parada
+  después: así se ve un fallo de frenos, dirección o airbags que aparezca durante el viaje. Un fallo nuevo sale en pantalla
+  en cuanto se lee. Si una centralita no contesta se queda su lectura anterior, y la hora del escaneo no avanza.
 - En CAN de 29 bits, el auto-escaneo pregunta también a cada centralita su **referencia de pieza** (`22 F1 81` y, si no la
   da, `22 F1 12`: los identificadores que usa opendbc con otros Honda; sin verificar en este coche). Si contesta con texto,
   se ve en «Escaneo» y en el informe. Nunca se pide el VIN ni el número de serie de la centralita por esta vía.

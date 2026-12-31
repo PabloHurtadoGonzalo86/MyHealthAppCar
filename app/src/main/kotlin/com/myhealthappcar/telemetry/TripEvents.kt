@@ -44,10 +44,11 @@ internal fun codesData(snapshot: ObdSnapshot): Map<String, Any?> = linkedMapOf(
     "permanent" to snapshot.permanent?.map { it.code },
 )
 
-internal fun scanData(entries: List<EcuScanEntry>): Map<String, Any?> = mapOf(
+/** Todas las centralitas; en un repaso, [reread] son las que se han vuelto a leer: las demas siguen como estaban. */
+internal fun scanData(entries: List<EcuScanEntry>, reread: Set<Int> = emptySet()): Map<String, Any?> = linkedMapOf<String, Any?>(
     "ecus" to entries.map { entry ->
         linkedMapOf(
-            "request_id" to entry.info.address.requestId.toString(16).uppercase(),
+            "request_id" to pidHex(entry.info.address.requestId),
             "name" to entry.info.knownName,
             "obd" to entry.info.respondedToObd,
             "uds" to entry.info.respondedToUds,
@@ -56,7 +57,7 @@ internal fun scanData(entries: List<EcuScanEntry>): Map<String, Any?> = mapOf(
             "identification" to entry.identification.entries.associate { (did, answer) -> pidHex(did) to identificationData(answer) },
         )
     },
-)
+).also { data -> if (reread.isNotEmpty()) data["reread"] = reread.map(::pidHex) }
 
 /** Los bytes, y el texto si lo son; `nrc` si la centralita se niega. Null si no contesta o la lectura fallo. */
 private fun identificationData(answer: HondaReadResult?): Map<String, Any?>? = when (answer) {

@@ -19,6 +19,8 @@ Hay dos modos:
   `LiveTracker`.
 - `app/.../ui/AutoScan.kt` — el auto-escaneo que la app hace sola en cada viaje: a pasos cortos dentro de la lectura en
   vivo, solo con el coche parado, y sigue donde iba tras cada parada o reconexión.
+- `app/.../ui/CodesReview.kt` — el repaso posterior de los códigos de cada centralita, con las mismas reglas: solo repite
+  peticiones que el auto-escaneo ya hizo y no insiste a la que no los da.
 - `app/.../ui/TripLoop.kt` — reconexión y final del viaje: `CarContact` decide cuándo el coche está apagado.
 - `app/.../telemetry/` — registro de los viajes reales: graba en el móvil (`TripStore`), servicio en primer plano
   (`TripService`) con ubicación y satélites (`LocationRecorder`) y sensores, batería y red del móvil (`PhoneRecorder`;

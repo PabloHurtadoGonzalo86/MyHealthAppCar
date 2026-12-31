@@ -41,6 +41,7 @@ class UiMapperEscaneoTest {
             0xB3 to "Posible: cámara delantera (B3)",
             0xB5 to "Posible: cámara delantera",
             0xE5 to "Posible: convertidor de 12 V",
+            0xED to "Posible: pasarela, parte interna",
             0xEF to "Posible: pasarela (gateway)",
         )
         val names = (0..0xFF).mapNotNull { address ->
